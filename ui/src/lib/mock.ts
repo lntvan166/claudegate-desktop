@@ -1326,7 +1326,7 @@ export const mockApi: Api = {
     };
   },
   // `?update=deb|app|manual`: a newer release is out; otherwise this is the latest. A .deb install
-  // walks through the install stages; `?updateResult=cancel|fail` ends it the way pkexec/apt would.
+  // walks through the install stages; `?updateResult=cancel|refused|fail` ends it the way pkexec/apt would.
   checkUpdate: () => {
     const kind = new URLSearchParams(location.search).get("update");
     if (!kind) return delay(null);
@@ -1354,6 +1354,7 @@ export const mockApi: Api = {
     await wait(2000);
     const result = q.get("updateResult");
     if (result === "cancel") throw "Update cancelled";
+    if (result === "refused") throw "Update cancelled or not authorized.";
     stage("installing");
     await wait(1500);
     if (result === "fail")

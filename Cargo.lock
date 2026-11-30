@@ -515,6 +515,7 @@ dependencies = [
  "claudegate-core",
  "dirs 5.0.1",
  "gtk",
+ "libc",
  "minisign-verify",
  "notify",
  "reqwest",

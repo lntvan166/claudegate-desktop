@@ -168,12 +168,13 @@ async fn install_deb(app: &AppHandle, version: &str) -> Result<(), String> {
 
     let version = valid_version(version)?.to_string();
     let pubkey = updater_pubkey(app)?;
-    let home = dirs::home_dir();
-    let path_var = std::env::var_os("PATH");
-    let pkexec = pick_tool("pkexec", path_var.as_deref(), home.as_deref(), &root_tool)
-        .ok_or("pkexec was not found, so the app can't ask for your password. Copy the command instead.")?;
-    let apt_get = pick_tool("apt-get", path_var.as_deref(), home.as_deref(), &root_tool)
-        .ok_or("apt-get was not found. Copy the command instead.")?;
+    let canon = |p: &std::path::Path| std::fs::canonicalize(p).ok();
+    let pkexec = pick_root_tool("pkexec", &canon, &root_tool)
+        .ok_or("pkexec was not found in /usr/bin, /bin, /usr/sbin or /sbin, so the app can't ask for your password. Copy the command instead.")?;
+    let apt_get = pick_root_tool("apt-get", &canon, &root_tool)
+        .ok_or("apt-get was not found in /usr/bin, /bin, /usr/sbin or /sbin. Copy the command instead.")?;
+    let dpkg_query = pick_root_tool("dpkg-query", &canon, &root_tool)
+        .ok_or("dpkg-query was not found in /usr/bin, /bin, /usr/sbin or /sbin. Copy the command instead.")?;
 
     progress(app, "downloading");
     let (deb_url, sig_url) = deb_urls(&version);
@@ -182,10 +183,10 @@ async fn install_deb(app: &AppHandle, version: &str) -> Result<(), String> {
     let bytes = download(&deb_url, MAX_DEB_BYTES).await?;
     verify_deb(&bytes, &sig, &pubkey, &version)?;
 
-    let base = download_base(std::env::var_os("XDG_RUNTIME_DIR").as_deref(), dirs::cache_dir().as_deref())
-        .ok_or("No folder to download the update into.")?;
+    let bases = download_bases(std::env::var_os("XDG_RUNTIME_DIR").as_deref(), dirs::cache_dir().as_deref());
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let base = crate::update_temp::checked_base(&bases, crate::update_temp::uid())?;
         // Dropping `dir` removes it and the package, whatever happens below.
         let dir = crate::update_temp::PrivateDir::create(&base)?;
         let file = dir.write_new(&deb_name(&version), &bytes)?;
@@ -194,7 +195,10 @@ async fn install_deb(app: &AppHandle, version: &str) -> Result<(), String> {
         let on_disk = std::fs::read(&file).map_err(|e| format!("Could not read back {}: {e}", file.display()))?;
         verify_deb(&on_disk, &sig, &pubkey, &version)?;
         progress(&app2, "password");
-        run_pkexec(&pkexec, &pkexec_args(&apt_get, &file), || progress(&app2, "installing"))
+        run_pkexec(&pkexec, &pkexec_args(&apt_get, &file), || progress(&app2, "installing"))?;
+        drop(dir);
+        // apt said yes; restart only into the version that was verified.
+        installed_matches(&dpkg_version(&dpkg_query)?, &version)
     })
     .await
     .map_err(|e| e.to_string())?

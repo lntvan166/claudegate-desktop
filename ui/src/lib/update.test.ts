@@ -36,7 +36,9 @@ describe("update chip", () => {
   });
   it("treats a dismissed password prompt as a cancel, not a failure", () => {
     expect(isCancel("Update cancelled")).toBe(true);
-    expect(isCancel("Update cancelled: no password prompt is available (polkit agent not running).")).toBe(true);
+    expect(isCancel("Update cancelled or not authorized.")).toBe(true);
+    expect(isCancel("Update cancelled or not authorized: no password prompt is available (polkit agent not running).")).toBe(true);
+    expect(isCancel("The installed version doesn't match: expected 0.3.0, dpkg reports 0.2.0. The app was not restarted.")).toBe(false);
     expect(isCancel("Installing the update failed (exit 100):\nE: lock")).toBe(false);
   });
 });

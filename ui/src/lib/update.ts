@@ -28,7 +28,10 @@ export type UpdateProgress = { stage: UpdateStage };
 export const busyLabel = (stage: UpdateStage | null) =>
   stage === "downloading" ? "Downloading…" : stage === "password" ? "Waiting for your password…" : "Installing…";
 
-/** The backend's message when the password prompt was dismissed: not an error. */
+/**
+ * The backend's message when the password prompt was dismissed ("Update cancelled", pkexec 126)
+ * or pkexec refused ("Update cancelled or not authorized.", 127): nothing changed, so not an error.
+ */
 export const CANCELLED = "Update cancelled";
 export const isCancel = (message: string) => message.startsWith(CANCELLED);
 

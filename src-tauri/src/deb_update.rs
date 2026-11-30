@@ -17,6 +17,7 @@ use minisign_verify::{PublicKey, Signature};
 pub const RELEASES: &str = "https://github.com/lntvan166/claudegate-desktop/releases/download";
 /// The dpkg package the release's `.deb` installs, and the file listing what it owns.
 pub const DPKG_LISTS: &[&str] = &["/var/lib/dpkg/info/claude-gate.list", "/var/lib/dpkg/info/claude-gate:amd64.list"];
+pub const DPKG_PACKAGE: &str = "claude-gate";
 /// Only amd64 has a `.deb` asset.
 pub const DEB_ARCH: &str = "x86_64";
 
@@ -91,8 +92,8 @@ fn comment_field<'a>(trusted_comment: &'a str, key: &str) -> Option<&'a str> {
 
 /// Verifies the `.deb` bytes against the `.sig` file and the updater's public key (base64, as in
 /// `tauri.conf.json`). The signature must be good, and its trusted comment (covered by the
-/// signature) must name `version` and, when it names a file, this version's `.deb`, so an older
-/// release's genuine package cannot be passed off as the new one.
+/// signature) must name both `version` and this version's `.deb` file, so an older release's
+/// genuine package (or another genuine asset) cannot be passed off as the new one.
 pub fn verify_deb(data: &[u8], sig_file: &str, pubkey_b64: &str, version: &str) -> Result<(), String> {
     let key_text = base64_text("updater public key", pubkey_b64)?;
     let key = PublicKey::decode(&key_text).map_err(|e| format!("The updater public key could not be read: {e}"))?;
@@ -105,12 +106,11 @@ pub fn verify_deb(data: &[u8], sig_file: &str, pubkey_b64: &str, version: &str) 
         Some(v) => return Err(format!("The package is signed for version {v}, not {version}. Nothing was installed.")),
         None => return Err("The package signature names no version. Nothing was installed.".into()),
     }
-    if let Some(f) = comment_field(trusted, "file:") {
-        if f != deb_name(version) {
-            return Err(format!("The signature is for {f}, not {}. Nothing was installed.", deb_name(version)));
-        }
+    match comment_field(trusted, "file:") {
+        Some(f) if f == deb_name(version) => Ok(()),
+        Some(f) => Err(format!("The signature is for {f}, not {}. Nothing was installed.", deb_name(version))),
+        None => Err("The package signature names no file. Nothing was installed.".into()),
     }
-    Ok(())
 }
 
 /// The last `n` non-empty lines of `text`.
@@ -120,17 +120,20 @@ pub fn tail_lines(text: &str, n: usize) -> String {
 }
 
 pub const CANCELLED: &str = "Update cancelled";
+pub const CANCELLED_OR_REFUSED: &str = "Update cancelled or not authorized.";
 
-/// What pkexec's exit means. 126: the password dialog was dismissed; 127: not authorised (or no
-/// polkit agent). Both leave the system as it was. Anything else non-zero is apt failing.
+/// What pkexec's exit means. 126: the password dialog was dismissed. 127: not authorised, which
+/// is also what a dismissed dialog, a wrong password or a missing polkit agent can give. Both
+/// leave the system as it was. Anything else non-zero is apt failing.
 pub fn pkexec_result(code: Option<i32>, stderr: &str) -> Result<(), String> {
     match code {
         Some(0) => Ok(()),
-        Some(126) | Some(127) => {
+        Some(126) => Err(CANCELLED.into()),
+        Some(127) => {
             if stderr.contains("authentication agent") {
-                Err(format!("{CANCELLED}: no password prompt is available (polkit agent not running)."))
+                Err("Update cancelled or not authorized: no password prompt is available (polkit agent not running).".into())
             } else {
-                Err(CANCELLED.into())
+                Err(CANCELLED_OR_REFUSED.into())
             }
         }
         other => {
@@ -148,14 +151,20 @@ pub fn pkexec_result(code: Option<i32>, stderr: &str) -> Result<(), String> {
     }
 }
 
-/// Directories searched for a root tool, in order: the system ones first, then PATH, then the
-/// app's usual fallbacks. `ok` must accept a candidate (executable, root-owned, not writable by
-/// others), so a user-writable look-alike earlier on PATH is skipped.
-pub fn pick_tool(name: &str, path_var: Option<&OsStr>, home: Option<&Path>, ok: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
-    let mut dirs: Vec<PathBuf> = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].iter().map(PathBuf::from).collect();
-    dirs.extend(path_var.map(|v| std::env::split_paths(v).collect::<Vec<_>>()).unwrap_or_default());
-    dirs.extend(crate::editor::fallback_dirs(home));
-    dirs.into_iter().filter(|d| d.is_absolute()).map(|d| d.join(name)).find(|c| ok(c))
+/// The only directories a tool run as root (or trusted to report what root installed) comes from.
+pub const SYSTEM_DIRS: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+
+/// `name` from `SYSTEM_DIRS` only, never PATH: the first candidate whose canonical path (`canon`,
+/// i.e. `fs::canonicalize`) still sits directly in one of `SYSTEM_DIRS` and passes `ok`
+/// (`root_tool`). Returns the canonical path, so a symlink cannot be swapped afterwards.
+pub fn pick_root_tool(
+    name: &str,
+    canon: &dyn Fn(&Path) -> Option<PathBuf>,
+    ok: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    SYSTEM_DIRS.iter().filter_map(|d| canon(&Path::new(d).join(name))).find(|c| {
+        c.parent().is_some_and(|p| SYSTEM_DIRS.iter().any(|d| p == Path::new(d))) && ok(c)
+    })
 }
 
 /// pkexec's argv: apt-get by absolute path, fixed options, the verified file by absolute path.
@@ -164,6 +173,7 @@ pub fn pkexec_args(apt_get: &Path, deb: &Path) -> Vec<OsString> {
         apt_get.as_os_str().to_owned(),
         "install".into(),
         "-y".into(),
+        "--no-remove".into(),
         "--allow-downgrades=no".into(),
         deb.as_os_str().to_owned(),
     ]
@@ -176,13 +186,40 @@ pub fn root_tool(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.uid() == 0 && m.mode() & 0o022 == 0 && m.mode() & 0o111 != 0)
 }
 
-/// Where the private download directory goes: `$XDG_RUNTIME_DIR` (per-user, 0700, tmpfs) when it
-/// is an absolute path, else the user's cache dir.
-pub fn download_base(runtime_dir: Option<&OsStr>, cache_dir: Option<&Path>) -> Option<PathBuf> {
-    runtime_dir
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| cache_dir.filter(|p| p.is_absolute()).map(|c| c.join("claudegate-desktop")))
+/// Where the private download directory may go, in order: `$XDG_RUNTIME_DIR` (per-user, 0700,
+/// tmpfs) when it is an absolute path, then the user's cache dir. Each is checked before use
+/// (`update_temp::checked_base`).
+pub fn download_bases(runtime_dir: Option<&OsStr>, cache_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = runtime_dir.map(PathBuf::from).filter(|p| p.is_absolute()).into_iter().collect();
+    v.extend(cache_dir.filter(|p| p.is_absolute()).map(|c| c.join("claudegate-desktop")));
+    v
+}
+
+/// A base directory is fit to hold the package when, by `lstat`, it is a real directory (not a
+/// symlink), owned by the user, and not writable by group or others.
+pub fn base_ok(is_dir: bool, is_symlink: bool, owner: u32, mode: u32, uid: u32) -> bool {
+    is_dir && !is_symlink && owner == uid && mode & 0o022 == 0
+}
+
+/// `dpkg-query -W -f='${Version}' claude-gate` printed `out`: is that the version just installed?
+pub fn installed_matches(out: &str, version: &str) -> Result<(), String> {
+    let got = out.trim();
+    if got == version {
+        Ok(())
+    } else {
+        let got = if got.is_empty() { "nothing" } else { got };
+        Err(format!("The installed version doesn't match: expected {version}, dpkg reports {got}. The app was not restarted."))
+    }
+}
+
+/// The `claude-gate` version dpkg has installed, asked unprivileged and without a shell.
+pub fn dpkg_version(dpkg_query: &Path) -> Result<String, String> {
+    let out = Command::new(dpkg_query)
+        .args(["-W", "-f=${Version}", DPKG_PACKAGE])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Could not run dpkg-query: {e}"))?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Runs `pkexec apt-get install …` (no shell, stdin closed) and maps the outcome. `on_started` is
@@ -226,6 +263,10 @@ mod tests {
     const TEST_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBGN0FCNTc4OEYxQjlBNTIKUldSU21odVBlTFY2RDd6SS9vbzdGQy9EejhiZmJ4aEFuQlEwd05aSG1qaEFWS0lycElpWFg3VFUK";
     const TEST_SIG: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSU21odVBlTFY2RDlWSWt5WnVkUVp0amcvQ09LdG1HNjRYTkFlOEVOb1ZDZU1EOWphQjF5QUVBYXZCS0E2Q1g5cXB0NXBWUmFrZlJVQzd6dHo2Ty9vVmZSUE9XSkhiL2d3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDMxNjE4CWZpbGU6Q2xhdWRlR2F0ZV85LjguN19hbWQ2NC5kZWIJdmVyc2lvbjo5LjguNwpPc2lpTmxEalIxVnRjWGpUZGZtakpHdm5pbmxzTk9VZFVTcGszZnRxek1URjk4SEg0SUt2YTVZWFB0ekxCUjNmTE01YjR2RVcxaDVtbUNJcW5RcW9Edz09Cg==";
     const PAYLOAD: &[u8] = b"not a real package\n";
+    // The same key and payload, signed for these tests with trusted comments the tauri signer never
+    // writes (it always adds `file:`): one naming no file, one naming the AppImage.
+    const TEST_SIG_NO_FILE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSU21odVBlTFY2RDU2Z3hwMk9uUE9GOVB5TTM3K3VOWjJQdnUxcVpXaG52dXY2a0Q4TkRaYWN4d1Y5RDZvSUNtR3NHcitCczR1Rml2NVYyT3hCNmcveG0yZ0Jtck41R0FNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDMxNjE4CXZlcnNpb246OS44LjcKbDFBRElDRXRFd3BDY0xKbmNmZkQrZzZGNzZCQmg2cVRrNWN4LzNjSVRFVUNhUWJNeUFzY2xoTG05ZzBacG1mTG80aDNmSEp3RlZFTWpjY2tINGJKQ2c9PQo=";
+    const TEST_SIG_APPIMAGE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSU21odVBlTFY2RDU2Z3hwMk9uUE9GOVB5TTM3K3VOWjJQdnUxcVpXaG52dXY2a0Q4TkRaYWN4d1Y5RDZvSUNtR3NHcitCczR1Rml2NVYyT3hCNmcveG0yZ0Jtck41R0FNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDMxNjE4CWZpbGU6Q2xhdWRlR2F0ZV85LjguN19hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjkuOC43CnJGWm5LT0NRcUExQlE2LzZqZG16am1kWU13dUYzN0hHdnRsWENrN1NJelAwN1dZcWZBdnNxZTZxZzRLVENTRjNacHFaZDRVM3NwMFVGTVhoUUdSdEJBPT0K";
     // The release key from tauri.conf.json, to prove the real key parses (public only).
     const RELEASE_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM1RTMzREUzMTYyMzEyMDUKUldRRkVpTVc0ejNqeFh0YjVMSVJBazJZZnUwMndJRlpvY2xHcGF6R3kvNlhheSszVHp2QU5KSEQK";
     // The real ClaudeGate_0.4.1_amd64.deb.sig asset (signatures are public).
@@ -299,6 +340,14 @@ mod tests {
     }
 
     #[test]
+    fn the_signature_must_name_this_deb() {
+        let e = verify_deb(PAYLOAD, TEST_SIG_NO_FILE, TEST_PUBKEY, "9.8.7").unwrap_err();
+        assert_eq!(e, "The package signature names no file. Nothing was installed.");
+        let e = verify_deb(PAYLOAD, TEST_SIG_APPIMAGE, TEST_PUBKEY, "9.8.7").unwrap_err();
+        assert!(e.contains("is for ClaudeGate_9.8.7_amd64.AppImage, not ClaudeGate_9.8.7_amd64.deb"), "{e}");
+    }
+
+    #[test]
     fn malformed_signatures_and_keys_are_refused() {
         assert!(verify_deb(PAYLOAD, "not base64!!", TEST_PUBKEY, "9.8.7").unwrap_err().contains("base64"));
         let junk = base64::engine::general_purpose::STANDARD.encode("hello");
@@ -332,10 +381,13 @@ mod tests {
     fn pkexec_exit_codes_map_to_messages() {
         assert_eq!(pkexec_result(Some(0), "anything"), Ok(()));
         assert_eq!(pkexec_result(Some(126), ""), Err(CANCELLED.into()));
-        assert_eq!(pkexec_result(Some(127), "Error executing command as another user: Not authorized"), Err(CANCELLED.into()));
+        assert_eq!(
+            pkexec_result(Some(127), "Error executing command as another user: Not authorized"),
+            Err("Update cancelled or not authorized.".into())
+        );
         assert!(pkexec_result(Some(127), "Error executing command as another user: No authentication agent found.")
             .unwrap_err()
-            .starts_with("Update cancelled: no password prompt"));
+            .starts_with("Update cancelled or not authorized: no password prompt"));
         let apt = "Reading package lists...\n\nE: Could not get lock /var/lib/dpkg/lock-frontend.\nE: Unable to acquire the dpkg frontend lock\n";
         assert_eq!(
             pkexec_result(Some(100), apt),
@@ -353,20 +405,26 @@ mod tests {
     }
 
     #[test]
-    fn root_tools_come_from_system_dirs_first_and_must_pass_the_check() {
-        let path = std::env::join_paths(["/home/u/.local/bin", "/opt/x/bin"]).unwrap();
-        // A user-writable pkexec on PATH is never taken over the system one.
-        let ok = |p: &Path| p == Path::new("/usr/bin/pkexec") || p == Path::new("/home/u/.local/bin/pkexec");
-        assert_eq!(pick_tool("pkexec", Some(&path), Some(Path::new("/home/u")), &ok), Some(PathBuf::from("/usr/bin/pkexec")));
-        // Without a system copy, PATH then the fallbacks, still subject to the check.
-        let ok = |p: &Path| p == Path::new("/opt/x/bin/apt-get");
-        assert_eq!(pick_tool("apt-get", Some(&path), None, &ok), Some(PathBuf::from("/opt/x/bin/apt-get")));
-        let ok = |p: &Path| p == Path::new("/usr/local/bin/apt-get");
-        assert_eq!(pick_tool("apt-get", None, None, &ok), Some(PathBuf::from("/usr/local/bin/apt-get")));
-        // Relative PATH entries are ignored.
-        let rel = std::env::join_paths(["bin"]).unwrap();
-        let ok = |p: &Path| p == Path::new("bin/apt-get");
-        assert_eq!(pick_tool("apt-get", Some(&rel), None, &ok), None);
+    fn root_tools_come_from_fixed_system_dirs_only() {
+        let id = |p: &Path| Some(p.to_path_buf());
+        let ok = |p: &Path| p == Path::new("/usr/bin/pkexec");
+        assert_eq!(pick_root_tool("pkexec", &id, &ok), Some(PathBuf::from("/usr/bin/pkexec")));
+        // /bin/apt-get resolving into /usr/bin (merged /usr) is fine: still a system dir.
+        let canon = |p: &Path| (p == Path::new("/bin/apt-get")).then(|| PathBuf::from("/usr/bin/apt-get"));
+        assert_eq!(pick_root_tool("apt-get", &canon, &|_| true), Some(PathBuf::from("/usr/bin/apt-get")));
+        // Nothing found in the system dirs: no fallback to anywhere else.
+        assert_eq!(pick_root_tool("pkexec", &|_| None, &|_| true), None);
+        // A system-dir symlink pointing out of them is refused.
+        let out = |_: &Path| Some(PathBuf::from("/home/u/.local/bin/pkexec"));
+        assert_eq!(pick_root_tool("pkexec", &out, &|_| true), None);
+        let deeper = |_: &Path| Some(PathBuf::from("/usr/bin/x/pkexec"));
+        assert_eq!(pick_root_tool("pkexec", &deeper, &|_| true), None);
+        // The check runs on the canonical path.
+        let canon = |p: &Path| (p == Path::new("/usr/bin/pkexec")).then(|| PathBuf::from("/usr/sbin/pkexec"));
+        let ok = |p: &Path| p == Path::new("/usr/sbin/pkexec");
+        assert_eq!(pick_root_tool("pkexec", &canon, &ok), Some(PathBuf::from("/usr/sbin/pkexec")));
+        let ok = |p: &Path| p == Path::new("/usr/bin/pkexec");
+        assert_eq!(pick_root_tool("pkexec", &canon, &ok), None);
     }
 
     #[test]
@@ -375,20 +433,40 @@ mod tests {
         let a: Vec<&str> = a.iter().map(|s| s.to_str().unwrap()).collect();
         assert_eq!(
             a,
-            ["/usr/bin/apt-get", "install", "-y", "--allow-downgrades=no", "/run/user/1000/claudegate-update-1/ClaudeGate_0.4.2_amd64.deb"]
+            ["/usr/bin/apt-get", "install", "-y", "--no-remove", "--allow-downgrades=no", "/run/user/1000/claudegate-update-1/ClaudeGate_0.4.2_amd64.deb"]
         );
     }
 
     #[test]
-    fn downloads_go_to_the_runtime_dir_or_the_cache() {
+    fn downloads_go_to_the_runtime_dir_then_the_cache() {
         let rt = OsStr::new("/run/user/1000");
-        assert_eq!(download_base(Some(rt), Some(Path::new("/home/u/.cache"))), Some(PathBuf::from("/run/user/1000")));
-        assert_eq!(
-            download_base(Some(OsStr::new("relative")), Some(Path::new("/home/u/.cache"))),
-            Some(PathBuf::from("/home/u/.cache/claudegate-desktop"))
-        );
-        assert_eq!(download_base(None, Some(Path::new("/home/u/.cache"))), Some(PathBuf::from("/home/u/.cache/claudegate-desktop")));
-        assert_eq!(download_base(None, None), None);
+        let cache = Some(Path::new("/home/u/.cache"));
+        assert_eq!(download_bases(Some(rt), cache), [PathBuf::from("/run/user/1000"), PathBuf::from("/home/u/.cache/claudegate-desktop")]);
+        assert_eq!(download_bases(Some(OsStr::new("relative")), cache), [PathBuf::from("/home/u/.cache/claudegate-desktop")]);
+        assert_eq!(download_bases(None, cache), [PathBuf::from("/home/u/.cache/claudegate-desktop")]);
+        assert_eq!(download_bases(Some(rt), None), [PathBuf::from("/run/user/1000")]);
+        assert!(download_bases(None, Some(Path::new("rel"))).is_empty());
+    }
+
+    #[test]
+    fn a_base_dir_must_be_the_users_own_real_unshared_directory() {
+        assert!(base_ok(true, false, 1000, 0o40700, 1000));
+        assert!(base_ok(true, false, 1000, 0o40755, 1000));
+        assert!(!base_ok(true, true, 1000, 0o40700, 1000), "symlink");
+        assert!(!base_ok(false, false, 1000, 0o100600, 1000), "a file");
+        assert!(!base_ok(true, false, 0, 0o40700, 1000), "owned by root");
+        assert!(!base_ok(true, false, 1000, 0o40770, 1000), "group-writable");
+        assert!(!base_ok(true, false, 1000, 0o41777, 1000), "world-writable /tmp style");
+    }
+
+    #[test]
+    fn the_installed_version_must_be_the_one_installed() {
+        assert_eq!(installed_matches("0.4.2", "0.4.2"), Ok(()));
+        assert_eq!(installed_matches("0.4.2\n", "0.4.2"), Ok(()));
+        let e = installed_matches("0.4.1", "0.4.2").unwrap_err();
+        assert!(e.starts_with("The installed version doesn't match: expected 0.4.2, dpkg reports 0.4.1"), "{e}");
+        assert!(installed_matches("", "0.4.2").unwrap_err().contains("dpkg reports nothing"));
+        assert!(installed_matches("0.4.2-1", "0.4.2").is_err());
     }
 
     #[cfg(unix)]
