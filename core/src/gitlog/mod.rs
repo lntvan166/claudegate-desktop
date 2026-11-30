@@ -11,6 +11,7 @@ pub mod line_merge;
 pub mod merge;
 pub mod parse;
 pub mod remote;
+pub mod status;
 
 pub use blame::{blame_args, blame_args_no_ignore_revs, is_missing_ignore_revs, parse_blame_porcelain, BlameLine};
 pub use combined::{
