@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-30
+
+### Added
+
+- **One-click updates for `.deb` installs.** The Update chip now offers **Install and restart** on a `.deb` install too. The app downloads the new package from the GitHub release, checks its signature against the same key the updater uses (the signature must name this exact file and version), then installs it with `pkexec apt-get`. GNOME asks for your password. Cancelling changes nothing. After the install the app checks the installed version and restarts into it. The copyable command is still there under "Or copy the command".
+
 ## [0.4.1] - 2026-11-30
 
 ### Fixed
@@ -77,7 +83,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Monaco diffs, keyboard navigation, Open in editor and a pending count in the tray.
 - The app reloads when a session file changes.
 
-[Unreleased]: https://github.com/lntvan166/claudegate-desktop/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/lntvan166/claudegate-desktop/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/lntvan166/claudegate-desktop/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/lntvan166/claudegate-desktop/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/lntvan166/claudegate-desktop/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/lntvan166/claudegate-desktop/compare/v0.2.0...v0.3.0
