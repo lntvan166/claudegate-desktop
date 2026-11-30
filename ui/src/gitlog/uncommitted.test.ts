@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { QueryGate } from "./log";
 import {
   checkoutLabel,
+  countFor,
+  focusRefreshDue,
+  switchCount,
+  uncommittedCount,
   entryKey,
   isNestedRepo,
   stageMarker,
@@ -229,5 +233,41 @@ describe("uncommitted helpers", () => {
     const names = rows.flatMap((r) => (r.kind === "file" ? [r.node.name] : []));
     expect(names.sort()).toEqual(["a\nb.txt", "x\u001ey.txt"].sort());
     expect(entryKey(REPO, "/w/acme-web", a)).not.toBe(entryKey(REPO, "/w/acme-web", b));
+  });
+
+  it("counts each file once", () => {
+    const v = view(
+      ck("/w/acme-web", {
+        isMain: true,
+        branch: "main",
+        files: [fc("staged", "src/app.ts", "modified"), fc("unstaged", "src/app.ts", "modified"), fc("staged", "src/new.ts", "renamed", { from: "src/old.ts" }), fc("untracked", "n.md", "added")],
+        moreUntracked: 120,
+      }),
+      ck("/w/acme-web-wt", { branch: "feat", files: [fc("untracked", "src/app.ts", "added")] }),
+      ck("/w/acme-web-broken", { branch: "x", files: [fc("untracked", "z.md", "added")], moreUntracked: 7, error: "fatal: x" }),
+    );
+    expect(uncommittedCount(v)).toBe(124);
+    expect(uncommittedCount({ queryId: 1, repos: [] })).toBe(0);
+  });
+
+  it("never shows 0", () => {
+    expect(switchCount(0)).toBeNull();
+    expect(switchCount(null)).toBeNull();
+    expect(switchCount(3)).toBe("3");
+  });
+
+  it("focus refresh is throttled", () => {
+    expect(focusRefreshDue(10_000, null)).toBe(true);
+    expect(focusRefreshDue(10_000, 6_000)).toBe(false);
+    expect(focusRefreshDue(11_000, 6_000)).toBe(true);
+  });
+
+  it("a count read for other ticks is not shown", () => {
+    const v = view(ck("/w/acme-web", { isMain: true, files: [fc("untracked", "n.md", "added")], moreUntracked: 123 }));
+    const s: UncommittedState = { loading: false, view: v, error: null };
+    expect(countFor(s, "a", ["a", "b"])).toBeNull();
+    expect(countFor(s, "a\nb", ["a", "b"])).toBe(124);
+    expect(countFor({ loading: false, view: null, error: null }, "a", ["a"])).toBeNull();
+    expect(countFor(s, null, [])).toBeNull();
   });
 });

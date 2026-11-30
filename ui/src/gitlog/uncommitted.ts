@@ -226,3 +226,39 @@ export class UncommittedLoad {
     }
   }
 }
+
+// ---- the count on the switch --------------------------------------------------------------------
+
+/**
+ * Files not committed yet: each `(repo, checkout, path)` once (a file both staged and unstaged is
+ * one file), plus each checkout's untracked files past the list's cap. A checkout that could not
+ * be read counts nothing.
+ */
+export function uncommittedCount(view: UncommittedView): number {
+  let n = 0;
+  for (const r of view.repos) {
+    for (const c of r.checkouts) {
+      if (c.error) continue;
+      n += new Set(c.files.map((f) => f.path)).size + c.moreUntracked;
+    }
+  }
+  return n;
+}
+
+/** The switch never says "0": nothing to show is no number at all. */
+export function switchCount(n: number | null): string | null {
+  return n === null || n === 0 ? null : String(n);
+}
+
+/** Window focus reads again at most this often. */
+export const FOCUS_REFRESH_MS = 5000;
+
+export function focusRefreshDue(now: number, lastStart: number | null): boolean {
+  return lastStart === null || now - lastStart >= FOCUS_REFRESH_MS;
+}
+
+/** The count, only when the shown view was read for exactly the repositories ticked now. */
+export function countFor(s: UncommittedState, readFor: string | null, ticked: string[]): number | null {
+  if (!s.view || readFor === null || readFor !== ticked.join("\n")) return null;
+  return uncommittedCount(s.view);
+}

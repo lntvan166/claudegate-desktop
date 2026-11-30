@@ -13,6 +13,7 @@
     NESTED_REPO,
     repoRowId,
     stageMarker,
+    uncommittedCount,
     uncommittedLetter,
     uncommittedRows,
     UNCOMMITTED_EMPTY,
@@ -81,7 +82,8 @@
   });
 
   const pad = (depth: number) => 12 + depth * 14;
-  const fileCount = (r: RepoUncommitted) => r.checkouts.reduce((n, c) => n + c.files.length + c.moreUntracked, 0);
+  /** The same rule as the switch's count: a file staged and unstaged is one file. */
+  const fileCount = (r: RepoUncommitted) => uncommittedCount({ queryId: 0, repos: [r] });
   /** Every checkout of the repo failed to read: its count would be a misleading "0 files". */
   const unreadable = (r: RepoUncommitted) => r.checkouts.length > 0 && r.checkouts.every((c) => c.error);
   const STAGE_WORD = { staged: "Staged", unstaged: "Unstaged", untracked: "Untracked", conflict: "Conflict" } as const;

@@ -1126,6 +1126,8 @@ const gitlogMock: Pick<
       .sort((a, b) => b.count - a.count || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   },
   gitlogUncommitted: async (queryId, repos) => {
+    // Logged so a check can count the reads (window focus is throttled; nothing reads in the background).
+    console.info(`mock gitlogUncommitted #${queryId} (${repos.length} repos)`);
     await new Promise((r) => setTimeout(r, 200));
     // `?uncommitted=fail`: the first read lands, every later one fails (the last view stays shown).
     if (new URLSearchParams(location.search).get("uncommitted") === "fail" && uncReads++ > 0) throw "git status timed out";

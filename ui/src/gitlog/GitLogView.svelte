@@ -74,7 +74,10 @@
     UncommittedLoad,
     entryKey,
     isNestedRepo,
+    countFor,
+    focusRefreshDue,
     stillListed,
+    switchCount,
     submoduleSides,
     uncommittedBlameSides,
     uncommittedSides,
@@ -639,8 +642,25 @@
     const k = uncReposKey;
     if (k === lastUncKey) return;
     lastUncKey = k;
-    if (k !== null) untrack(() => void uncLoad.start(queryRepos));
+    if (k !== null) untrack(startUncommitted);
   });
+
+  /**
+   * Every read starts here (switch, tick change, ↻, window focus), so the focus throttle counts
+   * them all. Nothing else reads: no timer, no watcher.
+   */
+  let lastUncStart: number | null = null;
+  function startUncommitted() {
+    lastUncStart = Date.now();
+    void uncLoad.start(queryRepos);
+  }
+  /** Coming back to the window in Log mode: read again, at most every FOCUS_REFRESH_MS. Never moves the keyboard. */
+  function onWindowFocus() {
+    if (!active || mode !== "log" || !configReady || repos === null || !focusRefreshDue(Date.now(), lastUncStart)) return;
+    startUncommitted();
+  }
+  /** The switch's number: only for a view read for exactly the repositories ticked now, never "0". */
+  const uncCount = $derived(switchCount(countFor(uncState, uncLoad.reposKey, queryRepos)));
 
   let uncOpen = $state<{ repo: string; checkout: CheckoutUncommitted; file: UncommittedFile } | null>(null);
   let uncPane = $state<DiffPane | null>(null);
@@ -1140,7 +1160,7 @@
   });
 </script>
 
-<svelte:window bind:innerWidth />
+<svelte:window bind:innerWidth onfocus={onWindowFocus} />
 
 <div class="gitlog-view" class:hidden={!active} style:--repos-w="{panes.repos}px" style:--changes-w="{panes.changes}px">
   <RepoPane
@@ -1184,7 +1204,13 @@
         {#if mode === "log"}
           <div class="modes" role="group" aria-label="Log side">
             <button type="button" aria-pressed={side === "commits"} onclick={() => void setSide("commits")}>Commits</button>
-            <button type="button" bind:this={uncButton} aria-pressed={side === "uncommitted"} onclick={() => void setSide("uncommitted")}>Uncommitted</button>
+            <button
+              type="button"
+              bind:this={uncButton}
+              aria-pressed={side === "uncommitted"}
+              aria-label={uncCount ? `Uncommitted, ${uncCount} ${uncCount === "1" ? "file" : "files"}` : undefined}
+              onclick={() => void setSide("uncommitted")}
+            >Uncommitted{#if uncCount}<span class="count" aria-hidden="true">{uncCount}</span>{/if}</button>
           </div>
         {/if}
       </div>
@@ -1220,7 +1246,7 @@
             active={uncActive}
             {theme}
             onopen={(repo, c, f) => void showUncommittedFile(repo, c, f)}
-            onrefresh={() => void uncLoad.start(queryRepos)}
+            onrefresh={startUncommitted}
           />
         </div>
       {/if}
@@ -1468,6 +1494,23 @@
   }
   .modes button:hover:not([aria-pressed="true"]) {
     background: var(--hover);
+  }
+  .count {
+    display: inline-block;
+    min-width: 16px;
+    margin-left: 6px;
+    padding: 0 5px;
+    border-radius: 8px;
+    font-size: var(--fs-meta);
+    font-weight: 600;
+    line-height: 16px;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    color: var(--text);
+    background: var(--hover);
+  }
+  .modes button[aria-pressed="true"] .count {
+    background: var(--surface);
   }
   .modes button:focus-visible {
     outline: 2px solid var(--focus-ring);
