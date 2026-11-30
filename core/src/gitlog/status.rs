@@ -38,13 +38,25 @@ fn bad<T>() -> Result<T, String> {
     Err(BAD.to_string())
 }
 
-fn letter(c: char) -> Result<FileStatus, String> {
-    match c {
-        'M' => Ok(FileStatus::Modified),
-        'T' => Ok(FileStatus::TypeChanged),
-        'A' => Ok(FileStatus::Added),
-        'D' => Ok(FileStatus::Deleted),
+/// `from` is the original path of a `2` record; a rename or copy letter needs it.
+fn letter(c: char, from: Option<&str>) -> Result<FileStatus, String> {
+    match (c, from) {
+        ('M', _) => Ok(FileStatus::Modified),
+        ('T', _) => Ok(FileStatus::TypeChanged),
+        ('A', _) => Ok(FileStatus::Added),
+        ('D', _) => Ok(FileStatus::Deleted),
+        ('R', Some(f)) => Ok(FileStatus::Renamed { from: f.to_string() }),
+        ('C', Some(f)) => Ok(FileStatus::Copied { from: f.to_string() }),
         _ => bad(),
+    }
+}
+
+/// The path of a `1`, `2` or `u` record; an empty one is malformed.
+fn path_of(f: &str) -> Result<String, String> {
+    if f.is_empty() {
+        bad()
+    } else {
+        Ok(f.to_string())
     }
 }
 
@@ -58,10 +70,12 @@ fn xy(field: &str) -> Result<(char, char), String> {
 
 pub fn parse_status(out: &str, untracked_limit: usize) -> Result<CheckoutStatus, String> {
     let mut st = CheckoutStatus::default();
-    let mut toks = out.split('\0').collect::<Vec<_>>();
-    if toks.last() == Some(&"") {
-        toks.pop();
+    // Every record ends in NUL, so output that does not was cut short.
+    if !out.is_empty() && !out.ends_with('\0') {
+        return bad();
     }
+    let mut toks = out.split('\0').collect::<Vec<_>>();
+    toks.pop();
     let mut it = toks.into_iter();
     let mut kept_untracked = 0usize;
     while let Some(rec) = it.next() {
@@ -94,11 +108,12 @@ pub fn parse_status(out: &str, untracked_limit: usize) -> Result<CheckoutStatus,
                 }
                 let (x, y) = xy(f[1])?;
                 let sub = f[2].starts_with('S');
+                let path = path_of(f[8])?;
                 if x != '.' {
-                    st.entries.push(StatusEntry { stage: Stage::Staged, path: f[8].to_string(), status: letter(x)?, conflict: None, submodule: sub });
+                    st.entries.push(StatusEntry { stage: Stage::Staged, path: path.clone(), status: letter(x, None)?, conflict: None, submodule: sub });
                 }
                 if y != '.' {
-                    st.entries.push(StatusEntry { stage: Stage::Unstaged, path: f[8].to_string(), status: letter(y)?, conflict: None, submodule: sub });
+                    st.entries.push(StatusEntry { stage: Stage::Unstaged, path, status: letter(y, None)?, conflict: None, submodule: sub });
                 }
             }
             Some('2') => {
@@ -112,14 +127,15 @@ pub fn parse_status(out: &str, untracked_limit: usize) -> Result<CheckoutStatus,
                 };
                 let (x, y) = xy(f[1])?;
                 let sub = f[2].starts_with('S');
-                let staged = match x {
-                    'R' => FileStatus::Renamed { from },
-                    'C' => FileStatus::Copied { from },
-                    _ => return bad(),
-                };
-                st.entries.push(StatusEntry { stage: Stage::Staged, path: f[9].to_string(), status: staged, conflict: None, submodule: sub });
+                let path = path_of(f[9])?;
+                // The rename or copy is on whichever side carries R/C; the other side is a
+                // plain letter, or `.` for nothing on that side.
+                if x != '.' {
+                    st.entries.push(StatusEntry { stage: Stage::Staged, path: path.clone(), status: letter(x, Some(&from))?, conflict: None, submodule: sub });
+                }
                 if y != '.' {
-                    st.entries.push(StatusEntry { stage: Stage::Unstaged, path: f[9].to_string(), status: letter(y)?, conflict: None, submodule: sub });
+                    let from = if matches!(x, 'R' | 'C') { None } else { Some(from.as_str()) };
+                    st.entries.push(StatusEntry { stage: Stage::Unstaged, path, status: letter(y, from)?, conflict: None, submodule: sub });
                 }
             }
             Some('u') => {
@@ -128,7 +144,7 @@ pub fn parse_status(out: &str, untracked_limit: usize) -> Result<CheckoutStatus,
                     return bad();
                 }
                 xy(f[1])?;
-                st.entries.push(StatusEntry { stage: Stage::Conflicted, path: f[10].to_string(), status: FileStatus::Modified, conflict: Some(f[1].to_string()), submodule: f[2].starts_with('S') });
+                st.entries.push(StatusEntry { stage: Stage::Conflicted, path: path_of(f[10])?, status: FileStatus::Modified, conflict: Some(f[1].to_string()), submodule: f[2].starts_with('S') });
             }
             _ => return bad(),
         }

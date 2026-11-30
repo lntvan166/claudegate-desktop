@@ -139,3 +139,35 @@ fn malformed_is_an_error() {
         assert_eq!(parse_status(&b, 500), Err(ERR.to_string()), "{b:?}");
     }
 }
+
+#[test]
+fn worktree_side_rename_has_no_staged_entry() {
+    // `git add -N` plus a rename in the working tree gives a `2` record with X `.`.
+    let r = |xy: &str, score: &str| format!("2 {xy} N... {M} {score} new.ts");
+    let st = parse_status(&z(&[&r(".R", "R100"), "old.ts"]), 500).unwrap();
+    assert_eq!(st.entries, vec![e(Stage::Unstaged, "new.ts", FileStatus::Renamed { from: "old.ts".into() })]);
+    let st = parse_status(&z(&[&r(".C", "C100"), "old.ts"]), 500).unwrap();
+    assert_eq!(st.entries, vec![e(Stage::Unstaged, "new.ts", FileStatus::Copied { from: "old.ts".into() })]);
+}
+
+#[test]
+fn an_empty_path_is_an_error() {
+    let recs = [
+        z(&[&format!("1 M. N... {M} ")]),
+        z(&[&format!("2 R. N... {M} R100 "), "old.ts"]),
+        z(&["u UU N... 100644 100644 100644 100644 h1 h2 h3 "]),
+    ];
+    for b in recs {
+        assert_eq!(parse_status(&b, 500), Err(ERR.to_string()), "{b:?}");
+    }
+}
+
+#[test]
+fn a_truncated_last_record_is_an_error() {
+    let whole = z(&["# branch.head main", &rec1("M.", "src/app.ts")]);
+    assert!(parse_status(&whole, 500).is_ok());
+    let cut = &whole[..whole.len() - 1];
+    assert_eq!(parse_status(cut, 500), Err(ERR.to_string()));
+    let cut = &whole[..whole.len() - 4];
+    assert_eq!(parse_status(cut, 500), Err(ERR.to_string()));
+}
