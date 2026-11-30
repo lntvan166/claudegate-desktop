@@ -23,7 +23,21 @@ const FORBIDDEN: &[&str] = &[
     ".write(true)",
     ".append(true)",
     "hard_link",
-    "symlink(",
+    // Creating a link; reading one (`is_symlink()`, `symlink_metadata`) is fine.
+    "fs::symlink(",
+    "symlink_file(",
+    "symlink_dir(",
+    // Raw libc writes, which bypass every std token above.
+    "O_WRONLY",
+    "O_RDWR",
+    "O_CREAT",
+    "O_TRUNC",
+    "O_APPEND",
+    "libc::unlink",
+    "libc::rename",
+    "libc::mkdir",
+    "libc::symlink",
+    "libc::link(",
     "set_len",
     "write_all",
     // The crate's own write helpers: only store.rs and workspace_write.rs may call them.
@@ -114,4 +128,15 @@ fn cut_only_at_cfg_test_mod() {
     // Helper first, module later: cut at the module.
     let c = ["#[cfg(test)]", "fn h() {}", "fn real() {}", "#[cfg(test)]", "mod t {}"];
     assert_eq!(cut_at(&c), 3);
+}
+
+#[test]
+fn tokens_catch_raw_writes_but_not_link_reads() {
+    let hit = |line: &str| FORBIDDEN.iter().any(|t| line.contains(t));
+    for w in ["libc::open(p, libc::O_WRONLY | libc::O_CREAT)", "libc::openat(d, p, O_RDWR)", "unsafe { libc::unlink(p) }", "libc::link(a, b)", "std::os::unix::fs::symlink(a, b)", "std::os::windows::fs::symlink_file(a, b)"] {
+        assert!(hit(w), "{w}");
+    }
+    for r in ["m.file_type().is_symlink()", "std::fs::symlink_metadata(p)", "libc::openat(d, p, libc::O_RDONLY | libc::O_NOFOLLOW)", "libc::readlinkat(d, p, b, n)"] {
+        assert!(!hit(r), "{r}");
+    }
 }
