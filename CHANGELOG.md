@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-30
+
+### Added
+
+- **Uncommitted view in Git log.** A **Commits | Uncommitted N** switch lists every ticked repository, and each of its checkouts and worktrees, that has uncommitted files: staged, unstaged, untracked, conflicted, submodules and nested repositories. Select a file to see its diff (HEAD ↔ index for staged, index ↔ disk for unstaged, empty ↔ disk for new files). It is read only: it never stages, discards, commits or locks the index. It reads when you switch to it, press ↻, or come back to the window (at most every 5 seconds, and gently while the commit list is loading).
+
 ## [0.5.0] - 2026-11-30
 
 ### Added
@@ -83,7 +89,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Monaco diffs, keyboard navigation, Open in editor and a pending count in the tray.
 - The app reloads when a session file changes.
 
-[Unreleased]: https://github.com/lntvan166/claudegate-desktop/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/lntvan166/claudegate-desktop/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/lntvan166/claudegate-desktop/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/lntvan166/claudegate-desktop/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/lntvan166/claudegate-desktop/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/lntvan166/claudegate-desktop/compare/v0.3.0...v0.4.0
