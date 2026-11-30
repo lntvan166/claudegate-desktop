@@ -19,12 +19,24 @@
     detail,
     pythonWarning,
     setupResult,
+    chipIsAction,
+    platformOf,
+    pythonFix,
     type CaptureView,
     type HookView,
     type SetupResult,
   } from "../lib/capture";
 
-  let { readOnly, projectCount = null }: { readOnly: boolean; projectCount?: number | null } = $props();
+  let {
+    readOnly,
+    projectCount = null,
+    onview,
+  }: {
+    readOnly: boolean;
+    projectCount?: number | null;
+    /** Each status read (and a failed one): the rail's first step and the review notice follow it. */
+    onview?: (view: CaptureView | null, failed: boolean) => void;
+  } = $props();
 
   let view: CaptureView | null = $state(null);
   let open = $state(false);
@@ -55,6 +67,29 @@
   let cancelBtn: HTMLButtonElement | undefined = $state();
 
   const tone = $derived(!view ? "idle" : capturing(view) ? "ok" : "off");
+  const action = $derived(chipIsAction(view, readOnly));
+  const fix = pythonFix(platformOf(typeof navigator === "undefined" ? "" : navigator.platform));
+
+  $effect(() => {
+    onview?.(view, failed);
+  });
+
+  /** The rail's and the review notice's Set up capture: the chip's own popover, straight to its
+   *  confirmation, so there is one setup flow. */
+  export async function openSetup() {
+    if (!canSetUp(view, readOnly)) return;
+    open = true;
+    error = null;
+    result = null;
+    await tick();
+    await ask("setup");
+  }
+
+  /** Check again from outside the popover (python3 installed, settings fixed). */
+  export async function recheck() {
+    result = null;
+    await refresh(true);
+  }
 
   async function refresh(recheck = false) {
     try {
@@ -181,10 +216,12 @@
   <button
     class="chip"
     class:open
+    class:action
     bind:this={chip}
     aria-haspopup="dialog"
     aria-expanded={open}
-    title="Whether Claude Code's edits are captured for review"
+    aria-label={action ? "Not capturing. Set up capture" : undefined}
+    title={action ? "Claude Code's edits aren't captured yet. Click to set up capture." : "Whether Claude Code's edits are captured for review"}
     onclick={toggle}
   >
     <span class="dot {tone}" aria-hidden="true"></span>
@@ -223,6 +260,10 @@
       {:else}
         <p class="title"><span class="dot {tone}" aria-hidden="true"></span>{chipLabel(view, false, readOnly)}</p>
         <p class="body">{detail(view, projectCount)}</p>
+        {#if view.status === "python-missing"}
+          <p class="body muted">{fix.text}</p>
+          {#if fix.command}<code class="cmd" data-python-fix>{fix.command}</code>{/if}
+        {/if}
         {#if pythonWarning(view)}
           <p class="banner warning">{pythonWarning(view)}</p>
         {/if}
@@ -296,6 +337,36 @@
   .chip.open {
     color: var(--text);
     background: var(--hover);
+  }
+  /* Not set up and Set up is on offer: the chip is the action, so it looks like one. */
+  .chip.action {
+    color: var(--primary);
+    border: 1px solid color-mix(in srgb, var(--primary) 55%, transparent);
+    background: color-mix(in srgb, var(--primary) 8%, transparent);
+    font-weight: 600;
+  }
+  .chip.action:hover,
+  .chip.action.open {
+    color: var(--on-primary);
+    background: var(--primary);
+    border-color: var(--primary);
+  }
+  .chip.action:hover .dot.off,
+  .chip.action.open .dot.off {
+    background: var(--on-primary);
+  }
+  .cmd {
+    display: block;
+    padding: 6px 8px;
+    border-radius: var(--radius-control);
+    background: var(--raised);
+    border: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: var(--fs-small);
+    color: var(--text);
+    user-select: text;
+    -webkit-user-select: text;
+    overflow-wrap: anywhere;
   }
   .dot {
     flex: none;

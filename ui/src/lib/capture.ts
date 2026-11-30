@@ -251,3 +251,68 @@ export function hookUpdateResult(r: HookReplacedView): SetupResult {
   if (r.from.state === "upToDate") return { tone: "success", text: `audit.py is now this app's copy (${r.to}).${auditPrev}` };
   return { tone: "success", text: `hook.py is now ${r.to}. ${prev} ${APP_OWNS_NOW}` };
 }
+
+/** The header chip reads as an action (a small accent button) exactly when it offers Set up. */
+export const chipIsAction = canSetUp;
+
+export type Platform = "mac" | "linux" | "other";
+
+/** `navigator.platform` (or a userAgent) to the three cases the python3 fix differs by. */
+export function platformOf(p: string): Platform {
+  if (/Mac|iPhone|iPad/i.test(p)) return "mac";
+  if (/Linux|X11|BSD/i.test(p)) return "linux";
+  return "other";
+}
+
+/** The next step for `python-missing`: what to run, then Check again. */
+export type PythonFix = { text: string; command: string | null };
+
+export function pythonFix(platform: Platform): PythonFix {
+  switch (platform) {
+    case "mac":
+      return { text: "Install Apple's Command Line Tools, which include python3, then check again:", command: "xcode-select --install" };
+    case "linux":
+      return { text: "Install python3 with your distro's package manager, then check again. For example:", command: "sudo apt install python3" };
+    default:
+      return { text: "Install Python 3 from python.org, then check again.", command: null };
+  }
+}
+
+/** What stands between the user and capture, and what they can do about it.
+ *  `setup`: the Set up button. `recheck`: a Check again button (python3, settings, a failed read).
+ *  `none`: nothing to press (read-only, unsupported, still checking, already capturing). */
+export type CaptureGuide = {
+  kind: "checking" | "failed" | "done" | "setup" | "read-only" | "unsupported" | "python" | "unreadable";
+  text: string;
+  action: "setup" | "recheck" | "none";
+};
+
+export function captureGuide(v: CaptureView | null, failed: boolean, readOnly: boolean): CaptureGuide {
+  if (!v) {
+    return failed
+      ? { kind: "failed", text: "Couldn't read the capture status.", action: "recheck" }
+      : { kind: "checking", text: "Checking whether Claude Code runs the hook…", action: "none" };
+  }
+  if (capturing(v)) return { kind: "done", text: "Claude Code runs the hook, so its edits are captured.", action: "none" };
+  switch (v.status) {
+    case "not-set-up":
+      if (readOnly) return { kind: "read-only", text: "Read-only mode is on. Turn it off to set up capture.", action: "none" };
+      if (!v.setupSupported) return { kind: "unsupported", text: UNSUPPORTED_TEXT, action: "none" };
+      return { kind: "setup", text: "Install the hook Claude Code runs before each edit, so the edits show up here.", action: "setup" };
+    case "python-missing":
+      return { kind: "python", text: "The hook runs with python3, which wasn't found on this computer.", action: "recheck" };
+    case "settings-unreadable":
+      return { kind: "unreadable", text: explanation(v) ?? "", action: "recheck" };
+    default:
+      return { kind: "failed", text: "Capture is in a state this app doesn't know.", action: "recheck" };
+  }
+}
+
+/** The review pane's notice for a project whose edits aren't being captured; null while capturing
+ *  or before the first status read (a failed read is the chip's to report). */
+export function captureNotice(v: CaptureView | null, readOnly: boolean): CaptureGuide | null {
+  if (!v || capturing(v)) return null;
+  return captureGuide(v, false, readOnly);
+}
+
+export const NOTICE_TITLE = "Claude's edits aren't being captured.";

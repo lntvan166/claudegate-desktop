@@ -3,6 +3,7 @@
   import type { ProjectSummary } from "../lib/api";
   import { initials } from "../lib/rows";
   import { elsewhereLine, pickerRows, shortPath } from "../lib/workspace";
+  import { platformOf, pythonFix, type CaptureGuide } from "../lib/capture";
   import ContextMenu from "./ContextMenu.svelte";
 
   let {
@@ -21,6 +22,9 @@
     onremove = async () => {},
     oninvscode = async () => false,
     readOnly = false,
+    capture = null,
+    onsetup = () => {},
+    onrecheck = async () => {},
   }: {
     /** The workspace: the projects on the rail, in the user's order. */
     projects: ProjectSummary[];
@@ -48,7 +52,24 @@
     oninvscode?: (root: string) => Promise<boolean>;
     /** Registering and unregistering write a shared file, so read-only mode blocks them. */
     readOnly?: boolean;
+    /** The empty rail's first step: whether capture is set up, and what to do if not. */
+    capture?: CaptureGuide | null;
+    /** Opens the header chip's Set up confirmation. */
+    onsetup?: () => void;
+    /** Reads the capture status again (python3 installed, settings fixed). */
+    onrecheck?: () => Promise<void>;
   } = $props();
+
+  const fix = pythonFix(platformOf(typeof navigator === "undefined" ? "" : navigator.platform));
+  let rechecking = $state(false);
+  async function recheck() {
+    rechecking = true;
+    try {
+      await onrecheck();
+    } finally {
+      rechecking = false;
+    }
+  }
 
   const READ_ONLY = "Read-only mode is on. Turn it off in Settings to add or remove projects.";
 
@@ -452,13 +473,44 @@
       {/each}
     {:else if projects.length === 0}
       <div class="empty">
-        <p class="empty-title">Add a project to start reviewing</p>
-        <p class="empty-body">
-          {#if elsewhereText}{elsewhereText}: add one to review it here.{:else}Pick a folder Claude works in, or one ClaudeGate in VS Code already captures.{/if}
-        </p>
-        {#if !picking}
-          <div class="empty-add">{@render addButton()}</div>
-        {/if}
+        <p class="empty-title">Start reviewing Claude's edits</p>
+        <ol class="steps">
+          {#if capture}
+            {@const done = capture.kind === "done"}
+            <li class="step" class:done data-step="capture">
+              <span class="step-mark" aria-hidden="true">
+                {#if done}
+                  <svg viewBox="0 0 16 16" width="12" height="12"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                {:else}1{/if}
+              </span>
+              <div class="step-body">
+                <p class="step-title">{done ? "Capture is set up" : "Set up capture"}<span class="sr-only">{done ? " (done)" : ""}</span></p>
+                <p class="empty-body">{capture.text}</p>
+                {#if capture.kind === "python"}
+                  <p class="empty-body">{fix.text}</p>
+                  {#if fix.command}<code class="cmd">{fix.command}</code>{/if}
+                {/if}
+                {#if capture.action === "setup"}
+                  <button class="btn go step-btn" data-onboard-setup onclick={onsetup}>Set up capture</button>
+                {:else if capture.action === "recheck"}
+                  <button class="btn step-btn" disabled={rechecking} onclick={() => void recheck()}>{rechecking ? "Checking…" : "Check again"}</button>
+                {/if}
+              </div>
+            </li>
+          {/if}
+          <li class="step" data-step="add">
+            <span class="step-mark" aria-hidden="true">{capture ? 2 : 1}</span>
+            <div class="step-body">
+              <p class="step-title">Add a project</p>
+              <p class="empty-body">
+                {#if elsewhereText}{elsewhereText}: add one to review it here.{:else}Pick a folder Claude works in, or one ClaudeGate in VS Code already captures.{/if}
+              </p>
+              {#if !picking}
+                <div class="empty-add">{@render addButton()}</div>
+              {/if}
+            </div>
+          </li>
+        </ol>
       </div>
     {:else}
       {#each projects as p, i (p.root)}
@@ -1019,7 +1071,7 @@
     border-top: 1px solid var(--rule);
   }
   .empty-add {
-    margin-top: 10px;
+    margin-top: 6px;
   }
   .empty-add .add {
     flex: none;
@@ -1120,8 +1172,88 @@
     }
   }
   .empty-title {
-    margin: 0 0 4px;
+    margin: 0 0 10px;
     font-weight: 500;
+  }
+  .steps {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 14px;
+  }
+  .step {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr);
+    column-gap: 8px;
+    align-items: start;
+  }
+  .step-mark {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    border: 1px solid var(--control-border);
+    font-size: var(--fs-meta);
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .step.done .step-mark {
+    border-color: var(--positive);
+    color: var(--positive);
+  }
+  .step-body {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+  .step-title {
+    margin: 1px 0 0;
+    font-size: var(--fs-small);
+    font-weight: 600;
+    color: var(--text);
+  }
+  .step.done .step-title {
+    color: var(--muted);
+  }
+  .step-btn {
+    margin-top: 6px;
+    height: 28px;
+    border-radius: var(--radius-control);
+  }
+  .btn.go {
+    color: var(--on-primary);
+    background: var(--primary);
+    border-color: var(--primary);
+    font-weight: 600;
+  }
+  .btn.go:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--primary) 88%, var(--text));
+  }
+  .cmd {
+    display: block;
+    max-width: 100%;
+    padding: 4px 6px;
+    border-radius: var(--radius-chip);
+    background: var(--raised);
+    border: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: var(--fs-meta);
+    color: var(--text);
+    user-select: text;
+    -webkit-user-select: text;
+    overflow-wrap: anywhere;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
   }
   .empty-body {
     margin: 0;
