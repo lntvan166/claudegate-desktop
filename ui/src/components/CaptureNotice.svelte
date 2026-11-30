@@ -1,43 +1,59 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { NOTICE_TITLE, platformOf, pythonFix, type CaptureGuide } from "../lib/capture";
+  import { NOTICE_TITLE, needsPythonFix, type CaptureGuide } from "../lib/capture";
+  import PythonFix from "./PythonFix.svelte";
 
   let {
     guide,
     onsetup,
     onrecheck,
     ondismiss,
+    setupBusy = false,
   }: {
     /** `captureNotice()`: never a capturing state. */
     guide: CaptureGuide;
     /** Opens the header chip's Set up confirmation. */
     onsetup: () => void;
-    onrecheck: () => Promise<void>;
+    /** False when the read failed. */
+    onrecheck: () => Promise<boolean>;
+    /** Setup is running (from any of its buttons). */
+    setupBusy?: boolean;
     /** Hides the notice for the rest of this run. */
     ondismiss: () => void;
   } = $props();
 
-  const fix = pythonFix(platformOf(typeof navigator === "undefined" ? "" : navigator.platform));
   let busy = $state(false);
+  let failed = $state(false);
+  let recheckButton = $state<HTMLButtonElement | null>(null);
+  const focusTab = () => document.querySelector<HTMLElement>('[role="tablist"] [role="tab"][aria-selected="true"]')?.focus();
 
   /** The notice and its focused button go; keep the keyboard in the review, on the selected tab. */
   async function dismiss() {
     ondismiss();
     await tick();
-    document.querySelector<HTMLElement>('[role="tablist"] [role="tab"][aria-selected="true"]')?.focus();
+    focusTab();
   }
 
+  /** aria-disabled, not disabled, so the button keeps focus while it checks. */
   async function recheck() {
+    if (busy) return;
     busy = true;
+    failed = false;
     try {
-      await onrecheck();
+      failed = !(await onrecheck());
     } finally {
       busy = false;
     }
+    // The state changed and the button went (or the whole notice did): the notice's new action, else the selected tab.
+    await tick();
+    if (recheckButton?.isConnected) return;
+    const next = document.querySelector<HTMLElement>("[data-capture-notice] .btn");
+    if (next) next.focus();
+    else focusTab();
   }
 </script>
 
-<div class="cn" role="status" data-capture-notice={guide.kind}>
+<div class="cn" role="region" aria-label="Capture" data-capture-notice={guide.kind}>
   <svg class="icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
     <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.3" />
     <path d="M8 4.8v3.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
@@ -46,16 +62,14 @@
   <div class="text">
     <p class="title">{NOTICE_TITLE}</p>
     <p>{guide.text}</p>
-    {#if guide.kind === "python"}
-      <p>{fix.text}</p>
-      {#if fix.command}<code class="cmd">{fix.command}</code>{/if}
-    {/if}
+    {#if needsPythonFix(guide)}<PythonFix />{/if}
+    {#if failed && guide.action === "recheck"}<p class="failed" role="alert">Couldn't check. Try again.</p>{/if}
   </div>
   <div class="acts">
     {#if guide.action === "setup"}
-      <button class="btn go" onclick={onsetup}>Set up capture</button>
+      <button class="btn go" aria-disabled={setupBusy} onclick={() => !setupBusy && onsetup()}>{setupBusy ? "Setting up…" : "Set up capture"}</button>
     {:else if guide.action === "recheck"}
-      <button class="btn" disabled={busy} onclick={() => void recheck()}>{busy ? "Checking…" : "Check again"}</button>
+      <button class="btn" bind:this={recheckButton} aria-disabled={busy} onclick={() => void recheck()}>{busy ? "Checking…" : "Check again"}</button>
     {/if}
     <button class="close" aria-label="Dismiss" title="Hide until the app restarts" onclick={() => void dismiss()}>
       <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
@@ -95,17 +109,8 @@
   .title {
     font-weight: 600;
   }
-  .cmd {
-    justify-self: start;
-    max-width: 100%;
-    margin-top: 2px;
-    padding: 3px 6px;
-    border-radius: var(--radius-chip);
-    background: var(--surface);
-    border: 1px solid var(--border);
-    font-family: var(--font-mono);
-    color: var(--text);
-    overflow-wrap: anywhere;
+  .failed {
+    color: var(--error-ink);
   }
   .acts {
     flex: none;
@@ -124,18 +129,19 @@
     background: var(--surface);
     user-select: none;
   }
-  .btn:hover:not(:disabled) {
+  .btn:hover:not([aria-disabled="true"]) {
     background: var(--hover);
   }
-  .btn:disabled {
+  .btn[aria-disabled="true"] {
     opacity: 0.6;
+    cursor: default;
   }
   .btn.go {
     color: var(--on-primary);
     background: var(--primary);
     border-color: var(--primary);
   }
-  .btn.go:hover {
+  .btn.go:hover:not([aria-disabled="true"]) {
     background: color-mix(in srgb, var(--primary) 88%, var(--text));
   }
   .close {

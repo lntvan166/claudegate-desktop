@@ -3,7 +3,8 @@
   import type { ProjectSummary } from "../lib/api";
   import { initials } from "../lib/rows";
   import { elsewhereLine, pickerRows, shortPath } from "../lib/workspace";
-  import { platformOf, pythonFix, type CaptureGuide } from "../lib/capture";
+  import { needsPythonFix, type CaptureGuide } from "../lib/capture";
+  import PythonFix from "./PythonFix.svelte";
   import ContextMenu from "./ContextMenu.svelte";
 
   let {
@@ -24,7 +25,8 @@
     readOnly = false,
     capture = null,
     onsetup = () => {},
-    onrecheck = async () => {},
+    onrecheck = async () => true,
+    setupBusy = false,
   }: {
     /** The workspace: the projects on the rail, in the user's order. */
     projects: ProjectSummary[];
@@ -56,19 +58,30 @@
     capture?: CaptureGuide | null;
     /** Opens the header chip's Set up confirmation. */
     onsetup?: () => void;
-    /** Reads the capture status again (python3 installed, settings fixed). */
-    onrecheck?: () => Promise<void>;
+    /** Reads the capture status again (python3 installed, settings fixed); false when the read failed. */
+    onrecheck?: () => Promise<boolean>;
+    /** Setup is running (from any of its buttons). */
+    setupBusy?: boolean;
   } = $props();
 
-  const fix = pythonFix(platformOf(typeof navigator === "undefined" ? "" : navigator.platform));
   let rechecking = $state(false);
+  /** The last Check again from the rail failed (the step keeps the state it had). */
+  let recheckFailed = $state(false);
+  let recheckButton = $state<HTMLButtonElement | null>(null);
+  /** aria-disabled, not disabled, so the button keeps focus while it checks. */
   async function recheck() {
+    if (rechecking) return;
     rechecking = true;
+    recheckFailed = false;
     try {
-      await onrecheck();
+      recheckFailed = !(await onrecheck());
     } finally {
       rechecking = false;
     }
+    // The state changed and the button went: keep the keyboard in the rail.
+    await tick();
+    if (recheckButton?.isConnected) return;
+    (document.querySelector<HTMLButtonElement>("[data-onboard-setup]") ?? addButtonEl)?.focus();
   }
 
   const READ_ONLY = "Read-only mode is on. Turn it off in Settings to add or remove projects.";
@@ -484,16 +497,26 @@
                 {:else}1{/if}
               </span>
               <div class="step-body">
-                <p class="step-title">{done ? "Capture is set up" : "Set up capture"}<span class="sr-only">{done ? " (done)" : ""}</span></p>
+                <p class="step-title">
+                  {done ? "Capture is set up" : capture.kind === "checking" ? "Checking capture…" : "Set up capture"}<span class="sr-only"
+                    >{done ? " (done)" : ""}</span
+                  >
+                </p>
                 <p class="empty-body">{capture.text}</p>
-                {#if capture.kind === "python"}
-                  <p class="empty-body">{fix.text}</p>
-                  {#if fix.command}<code class="cmd">{fix.command}</code>{/if}
+                {#if needsPythonFix(capture)}
+                  <div class="empty-body fix"><PythonFix /></div>
                 {/if}
                 {#if capture.action === "setup"}
-                  <button class="btn go step-btn" data-onboard-setup onclick={onsetup}>Set up capture</button>
+                  <button class="btn go step-btn" data-onboard-setup aria-disabled={setupBusy} onclick={() => !setupBusy && onsetup()}>
+                    {setupBusy ? "Setting up…" : "Set up capture"}
+                  </button>
                 {:else if capture.action === "recheck"}
-                  <button class="btn step-btn" disabled={rechecking} onclick={() => void recheck()}>{rechecking ? "Checking…" : "Check again"}</button>
+                  <button class="btn step-btn" bind:this={recheckButton} aria-disabled={rechecking} onclick={() => void recheck()}>
+                    {rechecking ? "Checking…" : "Check again"}
+                  </button>
+                {/if}
+                {#if recheckFailed && capture.action === "recheck" && capture.kind !== "failed"}
+                  <p class="empty-body recheck-failed" role="alert">Couldn't check. Try again.</p>
                 {/if}
               </div>
             </li>
@@ -1233,19 +1256,16 @@
   .btn.go:hover:not(:disabled) {
     background: color-mix(in srgb, var(--primary) 88%, var(--text));
   }
-  .cmd {
-    display: block;
-    max-width: 100%;
-    padding: 4px 6px;
-    border-radius: var(--radius-chip);
-    background: var(--raised);
-    border: 1px solid var(--border);
-    font-family: var(--font-mono);
-    font-size: var(--fs-meta);
-    color: var(--text);
-    user-select: text;
-    -webkit-user-select: text;
-    overflow-wrap: anywhere;
+  .fix {
+    display: grid;
+    gap: 4px;
+  }
+  .recheck-failed {
+    color: var(--error-ink);
+  }
+  .btn[aria-disabled="true"] {
+    opacity: 0.6;
+    cursor: default;
   }
   .sr-only {
     position: absolute;

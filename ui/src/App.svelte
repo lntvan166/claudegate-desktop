@@ -366,6 +366,8 @@
   let captureChip: CaptureChip | undefined = $state();
   let captureView: CaptureView | null = $state(null);
   let captureFailed = $state(false);
+  /** Setup is running: every Set up capture button waits. */
+  let captureBusy = $state(false);
   /** The status the review notice was dismissed at; it comes back if the status changes. */
   let noticeDismissedFor: string | null = $state(null);
   const railCapture = $derived(captureGuide(captureView, captureFailed, readOnly));
@@ -374,9 +376,7 @@
     return n && `${captureView?.status}:${n.kind}` !== noticeDismissedFor ? n : null;
   });
   const openCaptureSetup = () => void captureChip?.openSetup();
-  const recheckCapture = async () => {
-    await captureChip?.recheck();
-  };
+  const recheckCapture = async () => (await captureChip?.recheck()) ?? false;
   /** Why decisions are off for this project, or null when they are on. */
   const lock = $derived.by((): { text: string; detail?: string; action?: "turnOff" | "retry" } | null => {
     if (unknownFields.length > 0) {
@@ -1439,9 +1439,10 @@
         bind:this={captureChip}
         {readOnly}
         projectCount={loadingList || listError ? null : projects.length}
-        onview={(v, f) => {
+        onview={(v, f, b) => {
           captureView = v;
           captureFailed = f;
+          captureBusy = b;
         }}
       />
       <button
@@ -1504,6 +1505,7 @@
     capture={railCapture}
     onsetup={openCaptureSetup}
     onrecheck={recheckCapture}
+    setupBusy={captureBusy}
     {selected}
     loading={loadingList}
     collapsed={railed}
@@ -1557,6 +1559,7 @@
             guide={reviewNotice}
             onsetup={openCaptureSetup}
             onrecheck={recheckCapture}
+            setupBusy={captureBusy}
             ondismiss={() => (noticeDismissedFor = `${captureView?.status}:${reviewNotice?.kind}`)}
           />
         {/if}

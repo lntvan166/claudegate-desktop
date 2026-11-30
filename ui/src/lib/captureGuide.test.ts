@@ -4,6 +4,7 @@ import {
   captureGuide,
   captureNotice,
   chipIsAction,
+  needsPythonFix,
   platformOf,
   pythonFix,
   type CaptureView,
@@ -96,5 +97,16 @@ describe("python3 fix", () => {
     expect(pythonFix("linux").command).toBe("sudo apt install python3");
     expect(pythonFix("other").command).toBeNull();
     for (const p of ["mac", "linux", "other"] as const) expect(pythonFix(p).text).toMatch(/check again/);
+  });
+});
+
+describe("needsPythonFix", () => {
+  it("is true for python-missing only, as a status or a guide", () => {
+    for (const s of STATUSES) {
+      expect(needsPythonFix(v(s))).toBe(s === "python-missing");
+      expect(needsPythonFix(captureGuide(v(s), false, false))).toBe(s === "python-missing");
+    }
+    expect(needsPythonFix(null)).toBe(false);
+    expect(needsPythonFix(captureGuide(null, true, false))).toBe(false);
   });
 });

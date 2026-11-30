@@ -315,4 +315,10 @@ export function captureNotice(v: CaptureView | null, readOnly: boolean): Capture
   return captureGuide(v, false, readOnly);
 }
 
+/** Whether to show the python3 fix: for a status (the chip's popover) or a guide (rail, notice). */
+export function needsPythonFix(x: CaptureView | CaptureGuide | null): boolean {
+  if (!x) return false;
+  return "kind" in x ? x.kind === "python" : x.status === "python-missing";
+}
+
 export const NOTICE_TITLE = "Claude's edits aren't being captured.";

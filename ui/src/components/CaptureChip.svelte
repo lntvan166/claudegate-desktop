@@ -1,5 +1,6 @@
 <script lang="ts">
   import { popoverLeft } from "../lib/popover";
+  import PythonFix from "./PythonFix.svelte";
   import { onMount, tick } from "svelte";
   import { captureStatus, setUpCapture, updateCaptureHook } from "../lib/api";
   import {
@@ -20,8 +21,7 @@
     pythonWarning,
     setupResult,
     chipIsAction,
-    platformOf,
-    pythonFix,
+    needsPythonFix,
     type CaptureView,
     type HookView,
     type SetupResult,
@@ -34,8 +34,9 @@
   }: {
     readOnly: boolean;
     projectCount?: number | null;
-    /** Each status read (and a failed one): the rail's first step and the review notice follow it. */
-    onview?: (view: CaptureView | null, failed: boolean) => void;
+    /** Each status read (and a failed one), and whether setup is running: the rail's first step and
+     *  the review notice follow it. */
+    onview?: (view: CaptureView | null, failed: boolean, busy: boolean) => void;
   } = $props();
 
   let view: CaptureView | null = $state(null);
@@ -68,16 +69,20 @@
 
   const tone = $derived(!view ? "idle" : capturing(view) ? "ok" : "off");
   const action = $derived(chipIsAction(view, readOnly));
-  const fix = pythonFix(platformOf(typeof navigator === "undefined" ? "" : navigator.platform));
-
   $effect(() => {
-    onview?.(view, failed);
+    onview?.(view, failed, busy);
   });
+
+  /** What opened the confirmation from outside the chip (the rail's or the notice's button):
+   *  Cancel and Esc hand focus back to it while it is still on the page. */
+  let opener: HTMLElement | null = null;
 
   /** The rail's and the review notice's Set up capture: the chip's own popover, straight to its
    *  confirmation, so there is one setup flow. */
   export async function openSetup() {
     if (!canSetUp(view, readOnly)) return;
+    if (busy) return;
+    opener = document.activeElement instanceof HTMLElement && !wrap?.contains(document.activeElement) ? document.activeElement : null;
     open = true;
     error = null;
     result = null;
@@ -85,25 +90,28 @@
     await ask("setup");
   }
 
-  /** Check again from outside the popover (python3 installed, settings fixed). */
-  export async function recheck() {
+  /** Check again from outside the popover (python3 installed, settings fixed); false when the read failed. */
+  export async function recheck(): Promise<boolean> {
     result = null;
-    await refresh(true);
+    return refresh(true);
   }
 
-  async function refresh(recheck = false) {
+  async function refresh(recheck = false): Promise<boolean> {
     try {
       view = await captureStatus(recheck);
       failed = false;
       if (recheck) error = null;
+      return true;
     } catch (e) {
       failed = true;
       error = `Couldn't read the capture status: ${e}`;
+      return false;
     }
   }
 
   function toggle() {
     if (open) return close();
+    opener = null;
     open = true;
     error = null;
     result = null;
@@ -111,6 +119,7 @@
   }
 
   function close(refocus = true) {
+    opener = null;
     open = false;
     confirming = null;
     if (refocus) chip?.focus();
@@ -127,6 +136,14 @@
 
   async function cancelConfirm() {
     const was = confirming;
+    if (was === "setup" && opener?.isConnected) {
+      const back = opener;
+      opener = null;
+      close(false);
+      back.focus();
+      return;
+    }
+    opener = null;
     confirming = null;
     await tick();
     pop?.querySelector<HTMLButtonElement>(was === "hook" ? "[data-update-hook]" : "[data-setup]")?.focus();
@@ -152,6 +169,7 @@
   }
 
   async function confirmSetUp() {
+    opener = null;
     busy = true;
     error = null;
     try {
@@ -220,7 +238,7 @@
     bind:this={chip}
     aria-haspopup="dialog"
     aria-expanded={open}
-    aria-label={action ? "Not capturing. Set up capture" : undefined}
+    aria-label={action ? "Not capturing — Set up capture" : undefined}
     title={action ? "Claude Code's edits aren't captured yet. Click to set up capture." : "Whether Claude Code's edits are captured for review"}
     onclick={toggle}
   >
@@ -260,10 +278,7 @@
       {:else}
         <p class="title"><span class="dot {tone}" aria-hidden="true"></span>{chipLabel(view, false, readOnly)}</p>
         <p class="body">{detail(view, projectCount)}</p>
-        {#if view.status === "python-missing"}
-          <p class="body muted">{fix.text}</p>
-          {#if fix.command}<code class="cmd" data-python-fix>{fix.command}</code>{/if}
-        {/if}
+        {#if needsPythonFix(view)}<PythonFix />{/if}
         {#if pythonWarning(view)}
           <p class="banner warning">{pythonWarning(view)}</p>
         {/if}
@@ -354,19 +369,6 @@
   .chip.action:hover .dot.off,
   .chip.action.open .dot.off {
     background: var(--on-primary);
-  }
-  .cmd {
-    display: block;
-    padding: 6px 8px;
-    border-radius: var(--radius-control);
-    background: var(--raised);
-    border: 1px solid var(--border);
-    font-family: var(--font-mono);
-    font-size: var(--fs-small);
-    color: var(--text);
-    user-select: text;
-    -webkit-user-select: text;
-    overflow-wrap: anywhere;
   }
   .dot {
     flex: none;
