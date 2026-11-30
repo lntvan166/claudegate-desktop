@@ -150,7 +150,7 @@ describe("actions", () => {
 describe("confirmation copy", () => {
   it("is the plan's exact text, naming both files", () => {
     expect(CONFIRM_TEXT).toBe(
-      "Set up capture? This writes ~/.claudegate/hook.py and hook.sh, and adds one hook to ~/.claude/settings.json (a backup is kept).",
+      "Set up capture? This writes hook.py, hook.sh, audit.py and audit.sh to ~/.claudegate, and adds the ClaudeGate hooks to ~/.claude/settings.json (a backup is kept).",
     );
   });
 });

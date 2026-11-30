@@ -61,7 +61,7 @@ export type InstallView = {
 
 /** The plan's exact copy; it names both files setup changes. */
 export const CONFIRM_TEXT =
-  "Set up capture? This writes ~/.claudegate/hook.py and hook.sh, and adds one hook to ~/.claude/settings.json (a backup is kept).";
+  "Set up capture? This writes hook.py, hook.sh, audit.py and audit.sh to ~/.claudegate, and adds the ClaudeGate hooks to ~/.claude/settings.json (a backup is kept).";
 
 const LABELS: Record<CaptureStatus, string> = {
   // Who registered the hook is the popover's "Registered by" line, not the chip's: after Update
