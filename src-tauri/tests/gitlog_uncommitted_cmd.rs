@@ -209,7 +209,7 @@ fn text(s: &str) -> FileView {
 #[test]
 fn uncommitted_file_reads_each_side() {
     let fx = web();
-    let read = |co: &str, path: &str, side| fx.g.uncommitted_file(&fx.id, co, path, side).unwrap();
+    let read = |co: &str, path: &str, side| fx.g.uncommitted_file(&fx.id, co, path, side, false).unwrap();
     let app0 = String::from_utf8(APP0.to_vec()).unwrap();
     let old = String::from_utf8(OLD.to_vec()).unwrap();
     assert_eq!(read(&fx.main, "src/app.ts", UncommittedSide::Head), text(&app0));
@@ -251,8 +251,8 @@ fn uncommitted_conflict_mid_merge() {
     let c = &v.repos[0].checkouts[0];
     assert_eq!(c.error, None);
     assert_eq!(c.files.iter().map(|f| (f.stage, f.path.as_str(), f.conflict.as_deref())).collect::<Vec<_>>(), [("conflicted", "api/limit.go", Some("UU"))]);
-    assert_eq!(gl.uncommitted_file(&id, &co, "api/limit.go", UncommittedSide::Head).unwrap(), text("package api\n\nconst Limit = 3\n"));
-    let FileView::Text(wt) = gl.uncommitted_file(&id, &co, "api/limit.go", UncommittedSide::Worktree).unwrap() else { panic!("not text") };
+    assert_eq!(gl.uncommitted_file(&id, &co, "api/limit.go", UncommittedSide::Head, false).unwrap(), text("package api\n\nconst Limit = 3\n"));
+    let FileView::Text(wt) = gl.uncommitted_file(&id, &co, "api/limit.go", UncommittedSide::Worktree, false).unwrap() else { panic!("not text") };
     assert!(wt.contains("<<<<<<<"), "{wt}");
 }
 
@@ -338,7 +338,7 @@ fn uncommitted_writes_nothing() {
         for c in &r.checkouts {
             for f in &c.files {
                 for side in [UncommittedSide::Head, UncommittedSide::Index, UncommittedSide::Worktree] {
-                    fx.g.uncommitted_file(&r.repo, &c.path, &f.path, side).unwrap();
+                    fx.g.uncommitted_file(&r.repo, &c.path, &f.path, side, f.submodule).unwrap();
                     reads += 1;
                 }
             }
@@ -366,14 +366,14 @@ fn uncommitted_rejects_bad_input() {
 
     for bad in ["../x", "/etc/passwd", "a\\b", "", "src/../README.md"] {
         for side in [UncommittedSide::Head, UncommittedSide::Index, UncommittedSide::Worktree] {
-            assert_eq!(fx.g.uncommitted_file(&fx.id, &fx.main, bad, side), Err(BAD_PATH.to_string()), "{bad:?}");
+            assert_eq!(fx.g.uncommitted_file(&fx.id, &fx.main, bad, side, false), Err(BAD_PATH.to_string()), "{bad:?}");
         }
     }
-    assert_eq!(fx.g.uncommitted_file(&fx.id, "/etc", "passwd", UncommittedSide::Worktree), Err(BAD_CHECKOUT.to_string()));
-    assert_eq!(fx.g.uncommitted_file(&fx.id, &format!("{}/", fx.main), "README.md", UncommittedSide::Worktree), Err(BAD_CHECKOUT.to_string()), "exact match only");
-    assert_eq!(fx.g.uncommitted_file("/nope/.git", &fx.main, "README.md", UncommittedSide::Worktree), Err(UNKNOWN.to_string()));
+    assert_eq!(fx.g.uncommitted_file(&fx.id, "/etc", "passwd", UncommittedSide::Worktree, false), Err(BAD_CHECKOUT.to_string()));
+    assert_eq!(fx.g.uncommitted_file(&fx.id, &format!("{}/", fx.main), "README.md", UncommittedSide::Worktree, false), Err(BAD_CHECKOUT.to_string()), "exact match only");
+    assert_eq!(fx.g.uncommitted_file("/nope/.git", &fx.main, "README.md", UncommittedSide::Worktree, false), Err(UNKNOWN.to_string()));
     let svc = id_named(&fx.g, "svc-lib");
-    assert_eq!(fx.g.uncommitted_file(&svc, &fx.wt, "wt.txt", UncommittedSide::Worktree), Err(BAD_CHECKOUT.to_string()), "another repository's checkout");
+    assert_eq!(fx.g.uncommitted_file(&svc, &fx.wt, "wt.txt", UncommittedSide::Worktree, false), Err(BAD_CHECKOUT.to_string()), "another repository's checkout");
 }
 
 /// The id (`<checkout>/.git`) of the repository named `name`.
@@ -395,7 +395,7 @@ fn worktree_side_never_leaves_the_checkout() {
     assert!(Command::new("mkfifo").arg(w.join("pipe")).status().unwrap().success());
     std::fs::write(w.join("big.bin"), vec![b'a'; MAX_FILE as usize + 1]).unwrap();
 
-    let read = |p: &str| fx.g.uncommitted_file(&fx.id, &fx.main, p, UncommittedSide::Worktree);
+    let read = |p: &str| fx.g.uncommitted_file(&fx.id, &fx.main, p, UncommittedSide::Worktree, false);
     let link = read("link-out").unwrap();
     assert_eq!(link, text(&str_of(&secret)), "a symlink is its target text");
     let FileView::Text(t) = &link else { unreachable!() };
@@ -435,8 +435,8 @@ fn hostile_names_round_trip() {
     let c = &v.repos[0].checkouts[0];
     for n in names {
         assert!(c.files.iter().any(|f| f.stage == "staged" && f.path == n && f.status == "modified"), "{n:?} not listed: {:?}", c.files);
-        assert_eq!(gl.uncommitted_file(&id, &co, n, UncommittedSide::Index).unwrap(), text(&format!("{n} staged")), "{n:?}");
-        assert_eq!(gl.uncommitted_file(&id, &co, n, UncommittedSide::Head).unwrap(), text(&format!("{n} base")), "{n:?}");
+        assert_eq!(gl.uncommitted_file(&id, &co, n, UncommittedSide::Index, false).unwrap(), text(&format!("{n} staged")), "{n:?}");
+        assert_eq!(gl.uncommitted_file(&id, &co, n, UncommittedSide::Head, false).unwrap(), text(&format!("{n} base")), "{n:?}");
     }
     assert!(c.files.iter().any(|f| f.stage == "untracked" && f.path == "new\nfile.txt"), "{:?}", c.files);
     assert_eq!(c.files.len(), names.len() + 1);
@@ -591,7 +591,7 @@ fn index_reads_never_run_fsmonitor() {
     for c in &v.repos[0].checkouts {
         for f in &c.files {
             for side in [UncommittedSide::Head, UncommittedSide::Index, UncommittedSide::Worktree] {
-                fx.g.uncommitted_file(&fx.id, &c.path, &f.path, side).unwrap();
+                fx.g.uncommitted_file(&fx.id, &c.path, &f.path, side, f.submodule).unwrap();
             }
         }
     }
@@ -633,11 +633,12 @@ fn submodule_sides_are_its_commit() {
     let c = &v.repos[0].checkouts[0];
     assert_eq!(c.error, None);
     assert_eq!(c.files.iter().map(|f| (f.stage, f.path.as_str(), f.status, f.submodule)).collect::<Vec<_>>(), [("staged", "vendor/lib", "modified", true)]);
-    assert_eq!(gl.uncommitted_file(&id, &co, "vendor/lib", UncommittedSide::Head).unwrap(), text(&format!("Subproject commit {l1}\n")));
-    assert_eq!(gl.uncommitted_file(&id, &co, "vendor/lib", UncommittedSide::Index).unwrap(), text(&format!("Subproject commit {l2}\n")));
-    assert_eq!(gl.uncommitted_file(&id, &co, "vendor/lib", UncommittedSide::Worktree).unwrap(), FileView::Missing, "a folder");
+    assert_eq!(gl.uncommitted_file(&id, &co, "vendor/lib", UncommittedSide::Head, true).unwrap(), text(&format!("Subproject commit {l1}\n")));
+    assert_eq!(gl.uncommitted_file(&id, &co, "vendor/lib", UncommittedSide::Index, true).unwrap(), text(&format!("Subproject commit {l2}\n")));
+    assert_eq!(gl.uncommitted_file(&id, &co, "vendor/lib", UncommittedSide::Worktree, true).unwrap(), FileView::Missing, "a folder");
+    assert_eq!(gl.uncommitted_file(&id, &co, "vendor/lib", UncommittedSide::Head, false).unwrap(), FileView::Missing, "not a submodule row");
     // A name that is in neither is still missing.
-    assert_eq!(gl.uncommitted_file(&id, &co, "vendor/none", UncommittedSide::Head).unwrap(), FileView::Missing);
+    assert_eq!(gl.uncommitted_file(&id, &co, "vendor/none", UncommittedSide::Head, true).unwrap(), FileView::Missing);
 }
 
 /// Only "nothing there" and "through a link" are answers; any other failure is an error.
@@ -656,7 +657,7 @@ fn unreadable_is_an_error_not_missing() {
     let mode = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
     mode(&w.join("locked"), 0o000);
     mode(&w.join("secret.txt"), 0o000);
-    let read = |p: &str| fx.g.uncommitted_file(&fx.id, &fx.main, p, UncommittedSide::Worktree);
+    let read = |p: &str| fx.g.uncommitted_file(&fx.id, &fx.main, p, UncommittedSide::Worktree, false);
     let (a, b) = (read("locked/f.txt"), read("secret.txt"));
     mode(&w.join("locked"), 0o755);
     mode(&w.join("secret.txt"), 0o644);
@@ -667,4 +668,26 @@ fn unreadable_is_an_error_not_missing() {
     // A parent that is a file is missing, not an error.
     assert_eq!(read("README.md/x"), Ok(FileView::Missing));
     assert_eq!(read("nowhere/x"), Ok(FileView::Missing));
+}
+
+/// A name with no object here is shown as a submodule's commit only on a submodule row: a blob
+/// missing from the object store (as in a partial clone, where it is never fetched) stays missing.
+#[test]
+fn only_a_submodule_row_reads_as_a_commit() {
+    let (_t, root) = tmp();
+    let d = root.join("acme-web");
+    init(&d);
+    commit_at(&d, &[("src/app.ts", b"export const app = 0;\n")], "base", BASE);
+    write(&d, "src/app.ts", b"export const app = 1;\n");
+    let blob = g(&d, &["rev-parse", "HEAD:src/app.ts"]);
+    std::fs::remove_file(d.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+
+    let gl = gl();
+    let r = repo_at(&d);
+    let (id, co) = (r.id.clone(), r.checkouts[0].path.clone());
+    gl.set_repos(vec![r]);
+    assert_eq!(gl.uncommitted_file(&id, &co, "src/app.ts", UncommittedSide::Head, false).unwrap(), FileView::Missing);
+    // The flag only picks the label: the same read on a submodule row names the entry's id.
+    assert_eq!(gl.uncommitted_file(&id, &co, "src/app.ts", UncommittedSide::Head, true).unwrap(), text(&format!("Subproject commit {blob}\n")));
+    assert_eq!(gl.uncommitted_file(&id, &co, "src/none.ts", UncommittedSide::Head, true).unwrap(), FileView::Missing);
 }

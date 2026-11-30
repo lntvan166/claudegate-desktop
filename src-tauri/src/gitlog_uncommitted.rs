@@ -173,7 +173,9 @@ impl GitLog {
 
     /// One side of an uncommitted file of one checkout. `HEAD` and the index are that checkout's
     /// own (a worktree has both). A click: untagged, so it takes the reserved share of the pool.
-    pub fn uncommitted_file(&self, repo: &str, checkout: &str, path: &str, side: UncommittedSide) -> Result<FileView, String> {
+    /// `submodule` is the row's flag: it only picks how a side with no object here is shown (a
+    /// submodule's commit, else missing), so it needs no checking.
+    pub fn uncommitted_file(&self, repo: &str, checkout: &str, path: &str, side: UncommittedSide, submodule: bool) -> Result<FileView, String> {
         if !tree_path_ok(path) {
             return Err(BAD_PATH.into());
         }
@@ -185,7 +187,8 @@ impl GitLog {
             UncommittedSide::Worktree => return worktree_view(&cwd, path),
         };
         match self.blob_view(&cwd, &spec)? {
-            FileView::Missing => self.gitlink_view(&cwd, &spec),
+            // Only a submodule row: a blob missing from a partial clone stays missing.
+            FileView::Missing if submodule => self.gitlink_view(&cwd, &spec),
             v => Ok(v),
         }
     }
@@ -380,7 +383,14 @@ pub async fn gitlog_uncommitted(query_id: u64, repos: Vec<String>, window: tauri
 
 /// One side (`head`, `index` or `worktree`) of an uncommitted file of one checkout.
 #[tauri::command]
-pub async fn gitlog_uncommitted_file(repo: String, checkout: String, path: String, side: UncommittedSide, state: tauri::State<'_, GitLogState>) -> Result<FileView, String> {
+pub async fn gitlog_uncommitted_file(
+    repo: String,
+    checkout: String,
+    path: String,
+    side: UncommittedSide,
+    submodule: Option<bool>,
+    state: tauri::State<'_, GitLogState>,
+) -> Result<FileView, String> {
     let gl = state.inner().0.clone();
-    crate::commands::blocking(move || gl.uncommitted_file(&repo, &checkout, &path, side)).await?
+    crate::commands::blocking(move || gl.uncommitted_file(&repo, &checkout, &path, side, submodule.unwrap_or(false))).await?
 }

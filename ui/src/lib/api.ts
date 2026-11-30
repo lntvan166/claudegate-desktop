@@ -285,8 +285,11 @@ export interface Api {
    * window's `#uncommitted` channel, superseding the previous one. A refused request supersedes nothing.
    */
   gitlogUncommitted(queryId: number, repos: string[]): Promise<UncommittedView>;
-  /** One side of an uncommitted file: the checkout's HEAD, its index (stage 0) or its working tree. `checkout` is a `CheckoutUncommitted.path`. */
-  gitlogUncommittedFile(repo: string, checkout: string, path: string, side: UncommittedSide): Promise<FileView>;
+  /**
+   * One side of an uncommitted file: the checkout's HEAD, its index (stage 0) or its working tree. `checkout` is a `CheckoutUncommitted.path`.
+   * `submodule` is the row's flag: a submodule's HEAD and index sides read as `Subproject commit <sha>`.
+   */
+  gitlogUncommittedFile(repo: string, checkout: string, path: string, side: UncommittedSide, submodule?: boolean): Promise<FileView>;
 }
 
 const tauriApi: Api = {
@@ -362,7 +365,8 @@ const tauriApi: Api = {
   gitlogCompareCommits: (queryId, repo, side, leftSha, rightSha, max) => invoke<SideCommit[]>("gitlog_compare_commits", { queryId, repo, side, leftSha, rightSha, max }),
   gitlogBranches: (repos) => invoke<BranchName[]>("gitlog_branches", { repos }),
   gitlogUncommitted: (queryId, repos) => invoke<UncommittedView>("gitlog_uncommitted", { queryId, repos }),
-  gitlogUncommittedFile: (repo, checkout, path, side) => invoke<FileView>("gitlog_uncommitted_file", { repo, checkout, path, side }),
+  gitlogUncommittedFile: (repo, checkout, path, side, submodule) =>
+    invoke<FileView>("gitlog_uncommitted_file", { repo, checkout, path, side, submodule: submodule ?? false }),
 };
 
 let chosen: Promise<Api> | undefined;
@@ -470,5 +474,5 @@ export const gitlogCompareCommits = async (queryId: number, repo: string, side: 
   (await api()).gitlogCompareCommits(queryId, repo, side, leftSha, rightSha, max);
 export const gitlogBranches = async (repos: string[]) => (await api()).gitlogBranches(repos);
 export const gitlogUncommitted = async (queryId: number, repos: string[]) => (await api()).gitlogUncommitted(queryId, repos);
-export const gitlogUncommittedFile = async (repo: string, checkout: string, path: string, side: UncommittedSide) =>
-  (await api()).gitlogUncommittedFile(repo, checkout, path, side);
+export const gitlogUncommittedFile = async (repo: string, checkout: string, path: string, side: UncommittedSide, submodule?: boolean) =>
+  (await api()).gitlogUncommittedFile(repo, checkout, path, side, submodule);

@@ -1129,12 +1129,13 @@ const gitlogMock: Pick<
     await new Promise((r) => setTimeout(r, 200));
     return mockUncommitted(queryId, repos);
   },
-  gitlogUncommittedFile: async (repo, checkout, path, side): Promise<FileView> => {
+  gitlogUncommittedFile: async (repo, checkout, path, side, submodule): Promise<FileView> => {
     await new Promise((r) => setTimeout(r, 40));
     const r = gitRepos.find((g) => g.id === repo);
     if (!r) throw "Unknown repository; refresh the list";
     if (!r.checkouts.some((c) => c.path === checkout)) throw "Not a checkout of this repository";
     if (path.endsWith(".png")) return { kind: "binary" };
+    if (submodule) return side === "worktree" ? { kind: "missing" } : { kind: "text", value: `Subproject commit ${side === "head" ? "1".repeat(40) : "2".repeat(40)}\n` };
     if (side === "worktree" && checkout.endsWith("/hotfix") && path === "src/app.ts") {
       return { kind: "text", value: "export const app = {\n<<<<<<< HEAD\n  retries: 3,\n=======\n  retries: 5,\n>>>>>>> main\n};\n" };
     }
