@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-11-30
+
+### Fixed
+
+- **Setting up capture is now an obvious first step.** Without the VS Code extension, the only way in was a small header item that looked like status text, so new users missed it. The empty projects rail now shows two steps: **Set up capture**, then **Add a project**. A project opened while capture is off shows "Claude's edits aren't being captured." with a **Set up capture** button. The header item looks like a button when it offers setup.
+- **python3 missing now says what to do.** The app shows the command for your system (`xcode-select --install` on macOS, `sudo apt install python3` as the Linux example) and a **Check again** button.
+- **The setup confirmation names every file it writes:** `hook.py`, `hook.sh`, `audit.py` and `audit.sh` in `~/.claudegate`, plus the hook entries in `~/.claude/settings.json`.
+
 ## [0.4.0] - 2026-11-27
 
 ### Added
@@ -69,7 +77,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Monaco diffs, keyboard navigation, Open in editor and a pending count in the tray.
 - The app reloads when a session file changes.
 
-[Unreleased]: https://github.com/lntvan166/claudegate-desktop/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/lntvan166/claudegate-desktop/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/lntvan166/claudegate-desktop/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/lntvan166/claudegate-desktop/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/lntvan166/claudegate-desktop/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/lntvan166/claudegate-desktop/compare/v0.1.0...v0.2.0
