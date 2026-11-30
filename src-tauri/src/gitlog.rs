@@ -38,6 +38,9 @@ pub const RESERVED: usize = 2;
 pub const MAX_FILE: u64 = 2 * 1024 * 1024;
 /// The error a superseded query's call returns. The UI also gates on `query_id`.
 pub const STALE: &str = "stale query";
+/// Global options for any git read that may load the index: never start an fsmonitor daemon or
+/// run an fsmonitor hook, whatever the user's `core.fsmonitor` says.
+pub const NO_FSMONITOR: [&str; 2] = ["-c", "core.fsmonitor=false"];
 /// A checkout the webview named that is not one of the repository's own.
 pub const BAD_CHECKOUT: &str = "Not a checkout of this repository";
 
@@ -1144,8 +1147,10 @@ impl GitLog {
     }
 
     /// The object `spec` names. No such object: missing. The size first, so a huge blob is never read.
+    /// fsmonitor is off: an index spec (`:0:<path>`) loads the index, and a user's `core.fsmonitor`
+    /// would start its daemon or run its hook (harmless for `<rev>:<path>`, which never loads it).
     pub(crate) fn blob_view(&self, cwd: &Path, spec: &str) -> Result<FileView, String> {
-        let size = match self.runner.text(None, cwd, &["cat-file", "-s", spec]) {
+        let size = match self.runner.text(None, cwd, &[NO_FSMONITOR[0], NO_FSMONITOR[1], "cat-file", "-s", spec]) {
             Ok(s) => s,
             Err(RunError::Failed(_)) => return Ok(FileView::Missing),
             Err(e) => return Err(e.reason()),
@@ -1154,7 +1159,7 @@ impl GitLog {
         if size > MAX_FILE {
             return Ok(FileView::TooLarge(size));
         }
-        let bytes = self.runner.run(None, cwd, &["cat-file", "blob", spec]).map_err(|e| e.reason())?;
+        let bytes = self.runner.run(None, cwd, &[NO_FSMONITOR[0], NO_FSMONITOR[1], "cat-file", "blob", spec]).map_err(|e| e.reason())?;
         Ok(file_view_of(bytes))
     }
 

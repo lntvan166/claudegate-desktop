@@ -1129,8 +1129,11 @@ const gitlogMock: Pick<
     await new Promise((r) => setTimeout(r, 200));
     return mockUncommitted(queryId, repos);
   },
-  gitlogUncommittedFile: async (_repo, checkout, path, side): Promise<FileView> => {
+  gitlogUncommittedFile: async (repo, checkout, path, side): Promise<FileView> => {
     await new Promise((r) => setTimeout(r, 40));
+    const r = gitRepos.find((g) => g.id === repo);
+    if (!r) throw "Unknown repository; refresh the list";
+    if (!r.checkouts.some((c) => c.path === checkout)) throw "Not a checkout of this repository";
     if (path.endsWith(".png")) return { kind: "binary" };
     if (side === "worktree" && checkout.endsWith("/hotfix") && path === "src/app.ts") {
       return { kind: "text", value: "export const app = {\n<<<<<<< HEAD\n  retries: 3,\n=======\n  retries: 5,\n>>>>>>> main\n};\n" };
@@ -1142,6 +1145,8 @@ const gitlogMock: Pick<
 
 /** `?uncommitted=many`: 500 untracked files and 120 more in shop-api; `none`: nothing; `error`: an error row in legacy-billing. */
 function mockUncommitted(queryId: number, ids: string[]): UncommittedView {
+  // As the backend: every id must be one of the listed repositories, checked before anything runs.
+  if (ids.some((id) => !gitRepos.some((g) => g.id === id))) throw "Unknown repository; refresh the list";
   const mode = new URLSearchParams(location.search).get("uncommitted");
   if (mode === "none") return { queryId, repos: [] };
   const f = (stage: UncommittedFile["stage"], path: string, status: UncommittedFile["status"], from: string | null = null, conflict: string | null = null): UncommittedFile => ({
@@ -1170,8 +1175,8 @@ function mockUncommitted(queryId: number, ids: string[]): UncommittedView {
   if (mode === "error") byPath[BILLING] = { files: [], error: "fatal: not a git repository" };
   const repos: RepoUncommitted[] = [];
   for (const id of ids) {
-    const r = gitRepos.find((g) => g.id === id);
-    if (!r || repos.some((x) => x.repo === id)) continue;
+    const r = gitRepos.find((g) => g.id === id)!;
+    if (repos.some((x) => x.repo === id)) continue;
     const checkouts: CheckoutUncommitted[] = [];
     for (const c of r.checkouts) {
       const got = byPath[c.path];

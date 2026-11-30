@@ -325,6 +325,9 @@ fn locks(dir: &Path) -> Vec<PathBuf> {
 fn uncommitted_writes_nothing() {
     let fx = web();
     let w = fx.root.join("acme-web");
+    // A user who turned fsmonitor on: every read must still keep it off (no daemon, no socket).
+    g(&w, &["config", "core.fsmonitor", "true"]);
+    g(Path::new(&fx.wt), &["config", "core.fsmonitor", "true"]);
     // Old enough that a rewrite within the same second would still change the mtime.
     std::thread::sleep(Duration::from_millis(1100));
     let before = snapshot(&w);
@@ -568,4 +571,100 @@ fn worktree_path_takes_a_checkout() {
     assert!(fx.g.worktree_path(&fx.id, "wt.txt", None, None).unwrap_err().contains("no longer in the working tree"));
     assert_eq!(fx.g.worktree_path(&fx.id, "wt.txt", None, Some("/etc")), Err(BAD_CHECKOUT.to_string()));
     assert_eq!(fx.g.worktree_path("/nope/.git", "wt.txt", None, Some(&fx.wt)), Err(UNKNOWN.to_string()));
+}
+
+/// A user's `core.fsmonitor` naming a hook script: git runs it whenever it loads the index (on
+/// Linux too, unlike the daemon). No read of ours may run it.
+#[cfg(unix)]
+#[test]
+fn index_reads_never_run_fsmonitor() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = web();
+    let w = fx.root.join("acme-web");
+    let marker = fx.root.join("fsmonitor-ran");
+    let hook = fx.root.join("fsmonitor-hook.sh");
+    std::fs::write(&hook, format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 1\n", marker.display())).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    g(&w, &["config", "core.fsmonitor", &str_of(&hook)]);
+
+    let v = fx.g.uncommitted("main", 1, std::slice::from_ref(&fx.id)).unwrap();
+    for c in &v.repos[0].checkouts {
+        for f in &c.files {
+            for side in [UncommittedSide::Head, UncommittedSide::Index, UncommittedSide::Worktree] {
+                fx.g.uncommitted_file(&fx.id, &c.path, &f.path, side).unwrap();
+            }
+        }
+    }
+    assert!(!marker.exists(), "the fsmonitor hook ran: {:?}", std::fs::read_to_string(&marker));
+
+    // The test can fail: git without the override does run the hook on an index read.
+    let mut c = Command::new("git");
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("GIT_") {
+            c.env_remove(&k);
+        }
+    }
+    let out = c.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_OPTIONAL_LOCKS", "0").args(["cat-file", "-s", ":0:src/app.ts"]).current_dir(&w).output().unwrap();
+    assert!(out.status.success());
+    assert!(marker.exists(), "git ran no hook here, so the check above proves nothing");
+}
+
+/// A submodule's sides read as `git diff` shows them: its commit, not a file.
+#[test]
+fn submodule_sides_are_its_commit() {
+    let (_t, root) = tmp();
+    let lib = root.join("svc-lib");
+    init(&lib);
+    let l1 = commit_at(&lib, &[("lib/a.go", b"package lib\n")], "lib", BASE);
+    let api = root.join("acme-api");
+    init(&api);
+    commit_at(&api, &[("main.go", b"package main\n")], "main", BASE + 10);
+    g(&api, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &str_of(&lib), "vendor/lib"]);
+    gt(&api, &["commit", "-q", "-m", "add lib"], BASE + 20);
+    let sub = api.join("vendor/lib");
+    let l2 = commit_at(&sub, &[("lib/b.go", b"package lib\n")], "more", BASE + 30);
+    g(&api, &["add", "vendor/lib"]);
+
+    let gl = gl();
+    let r = repo_at(&api);
+    let (id, co) = (r.id.clone(), r.checkouts[0].path.clone());
+    gl.set_repos(vec![r]);
+    let v = gl.uncommitted("main", 1, std::slice::from_ref(&id)).unwrap();
+    let c = &v.repos[0].checkouts[0];
+    assert_eq!(c.error, None);
+    assert_eq!(c.files.iter().map(|f| (f.stage, f.path.as_str(), f.status, f.submodule)).collect::<Vec<_>>(), [("staged", "vendor/lib", "modified", true)]);
+    assert_eq!(gl.uncommitted_file(&id, &co, "vendor/lib", UncommittedSide::Head).unwrap(), text(&format!("Subproject commit {l1}\n")));
+    assert_eq!(gl.uncommitted_file(&id, &co, "vendor/lib", UncommittedSide::Index).unwrap(), text(&format!("Subproject commit {l2}\n")));
+    assert_eq!(gl.uncommitted_file(&id, &co, "vendor/lib", UncommittedSide::Worktree).unwrap(), FileView::Missing, "a folder");
+    // A name that is in neither is still missing.
+    assert_eq!(gl.uncommitted_file(&id, &co, "vendor/none", UncommittedSide::Head).unwrap(), FileView::Missing);
+}
+
+/// Only "nothing there" and "through a link" are answers; any other failure is an error.
+#[cfg(unix)]
+#[test]
+fn unreadable_is_an_error_not_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    let uid = String::from_utf8(Command::new("id").arg("-u").output().unwrap().stdout).unwrap();
+    if uid.trim() == "0" {
+        return; // root reads anything
+    }
+    let fx = web();
+    let w = fx.root.join("acme-web");
+    write(&w, "locked/f.txt", b"x\n");
+    write(&w, "secret.txt", b"x\n");
+    let mode = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(&w.join("locked"), 0o000);
+    mode(&w.join("secret.txt"), 0o000);
+    let read = |p: &str| fx.g.uncommitted_file(&fx.id, &fx.main, p, UncommittedSide::Worktree);
+    let (a, b) = (read("locked/f.txt"), read("secret.txt"));
+    mode(&w.join("locked"), 0o755);
+    mode(&w.join("secret.txt"), 0o644);
+    for (p, r) in [("locked/f.txt", a), ("secret.txt", b)] {
+        let e = r.unwrap_err();
+        assert!(e.starts_with(&format!("Couldn't read {p}")), "{e}");
+    }
+    // A parent that is a file is missing, not an error.
+    assert_eq!(read("README.md/x"), Ok(FileView::Missing));
+    assert_eq!(read("nowhere/x"), Ok(FileView::Missing));
 }
