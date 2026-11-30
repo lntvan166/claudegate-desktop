@@ -3,6 +3,8 @@
 //! runs it with `--print-bin`, which reports the choice and exits before touching any home.
 #![cfg(unix)]
 
+mod gitfix;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,11 +19,12 @@ fn ago(secs: u64) -> SystemTime {
 }
 
 fn put(path: &Path, mtime: SystemTime) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, "#!/bin/sh\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-    fs::File::options().write(true).open(path).unwrap().set_modified(mtime).unwrap();
+    let dir = path.parent().unwrap();
+    fs::create_dir_all(dir).unwrap();
+    // Written by a child process, and its mtime set through a read-only descriptor: this process
+    // never holds the file open for writing (see `gitfix::exe`).
+    gitfix::exe(dir, path.file_name().unwrap().to_str().unwrap(), "#!/bin/sh\n");
+    fs::File::open(path).unwrap().set_modified(mtime).unwrap();
 }
 
 impl Repo {

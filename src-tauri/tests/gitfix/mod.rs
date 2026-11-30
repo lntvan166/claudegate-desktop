@@ -117,3 +117,22 @@ pub fn tmp() -> (tempfile::TempDir, PathBuf) {
     let p = canon(t.path());
     (t, p)
 }
+
+/// An executable script `dir/name` holding `body`, written by a child `sh` so this process never
+/// holds a writable descriptor on it. `std::fs::write` would: a git spawned meanwhile on another
+/// test thread forks with a copy of that descriptor and keeps it until it execs, and exec'ing the
+/// script inside that window fails with ETXTBSY ("Text file busy").
+#[cfg(unix)]
+pub fn exe(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let p = dir.join(name);
+    let mut child = Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(&p)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+    let st = child.wait().unwrap();
+    assert!(st.success(), "writing {}", p.display());
+    p
+}

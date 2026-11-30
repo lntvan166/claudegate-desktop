@@ -1,6 +1,8 @@
 //! Capture status, setup and the startup hook update through the app's functions, in a temp HOME
 //! with a temp desktop config. The real ~/.claude, ~/.claudegate and ~/.claudegate-desktop are
 //! never touched.
+mod gitfix;
+
 use claudegate_core::capture::{bundled_hook_version, version_newer, AuditRepair, CaptureStatus, HookUpdate, InstallError};
 use claudegate_desktop_lib::capture::{
     capture_view_for, install_error_text, pick_python3, python3_available_with, read_status, set_up_capture_with, status_key,
@@ -197,10 +199,7 @@ fn python_detection_finds_python3_here() {
 #[test]
 fn python_detection_times_out() {
     let t = tempfile::tempdir().unwrap();
-    let slow = t.path().join("slow-python");
-    fs::write(&slow, "#!/bin/sh\nsleep 10\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
+    let slow = gitfix::exe(t.path(), "slow-python", "#!/bin/sh\nsleep 10\n");
     let start = Instant::now();
     assert!(!python3_available_with(slow.to_str().unwrap(), Duration::from_millis(300)));
     assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());

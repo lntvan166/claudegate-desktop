@@ -23,11 +23,7 @@ fn ids_of(g: &GitLog, roots: &[PathBuf]) -> Vec<String> {
 /// A git wrapper that never answers in a folder named `*slow*` (it becomes `sleep`, so killing
 /// it kills the only process), and is plain git elsewhere.
 fn slow_git(dir: &Path) -> PathBuf {
-    let p = dir.join("slowgit");
-    std::fs::write(&p, "#!/bin/sh\ncase \"$(pwd -P)\" in *slow*) exec sleep 30;; esac\nexec git \"$@\"\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-    p
+    gitfix::exe(dir, "slowgit", "#!/bin/sh\ncase \"$(pwd -P)\" in *slow*) exec sleep 30;; esac\nexec git \"$@\"\n")
 }
 
 fn alive(pid: u32) -> bool {
