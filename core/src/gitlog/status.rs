@@ -94,9 +94,10 @@ pub fn parse_status(out: &str, untracked_limit: usize) -> Result<CheckoutStatus,
             }
             Some('!') => {}
             Some('?') => {
+                let path = path_of(&rec[2..])?;
                 if kept_untracked < untracked_limit {
                     kept_untracked += 1;
-                    st.entries.push(StatusEntry { stage: Stage::Untracked, path: rec[2..].to_string(), status: FileStatus::Added, conflict: None, submodule: false });
+                    st.entries.push(StatusEntry { stage: Stage::Untracked, path, status: FileStatus::Added, conflict: None, submodule: false });
                 } else {
                     st.more_untracked += 1;
                 }
@@ -122,7 +123,7 @@ pub fn parse_status(out: &str, untracked_limit: usize) -> Result<CheckoutStatus,
                     return bad();
                 }
                 let from = match it.next() {
-                    Some(o) => o.to_string(),
+                    Some(o) => path_of(o)?,
                     None => return bad(),
                 };
                 let (x, y) = xy(f[1])?;

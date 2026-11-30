@@ -156,6 +156,9 @@ fn an_empty_path_is_an_error() {
         z(&[&format!("1 M. N... {M} ")]),
         z(&[&format!("2 R. N... {M} R100 "), "old.ts"]),
         z(&["u UU N... 100644 100644 100644 100644 h1 h2 h3 "]),
+        z(&["? "]),
+        z(&["? a", "? "]),
+        z(&[&format!("2 R. N... {M} R100 new.ts"), ""]),
     ];
     for b in recs {
         assert_eq!(parse_status(&b, 500), Err(ERR.to_string()), "{b:?}");
