@@ -1,6 +1,7 @@
 pub mod capture;
 pub mod commands;
 pub mod config;
+pub mod deb_update;
 pub mod editor;
 pub mod gitlog;
 pub mod gitlog_combined;
@@ -8,6 +9,8 @@ pub mod gitlog_compare;
 pub mod launch;
 pub mod tray;
 pub mod update;
+#[cfg(unix)]
+pub mod update_temp;
 pub mod upkeep;
 pub mod watch;
 pub mod window_state;

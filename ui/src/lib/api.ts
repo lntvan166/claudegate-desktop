@@ -11,7 +11,8 @@ import type { DecideAction, DecideReport, DecideTarget, RejectOutcome } from "./
 import type { CaptureView, HookReplacedView, HookView, InstallView } from "./capture";
 import type { EditorConfig } from "./editors";
 import type { SettingKey, SettingsView } from "./settings";
-import type { UpdateView } from "./update";
+import type { UpdateProgress, UpdateView } from "./update";
+import { PROGRESS_EVENT } from "./update";
 import type { AuditView } from "./audit";
 import { AUDIT_EVENT } from "./audit";
 import type { GitLogConfig, RepoView } from "../gitlog/repos";
@@ -191,8 +192,13 @@ export interface Api {
   onAuditChanged(handler: (p: ChangedPayload) => void): Promise<() => void>;
   /** A newer release on GitHub, or null. Read only. */
   checkUpdate(): Promise<UpdateView | null>;
-  /** Download, verify, install and restart (macOS, AppImage only). */
+  /**
+   * Download, verify, install and restart (macOS, AppImage, and a .deb install through pkexec).
+   * Rejects with "Update cancelled" when the password prompt is dismissed.
+   */
   installUpdate(): Promise<void>;
+  /** Where a .deb install has got to (downloading, waiting for the password, installing). */
+  onUpdateProgress(handler: (p: UpdateProgress) => void): Promise<() => void>;
 
   // The Git log view (src-tauri/src/gitlog.rs, config.rs). Every config writer below adds ids,
   // removes ids or sets one key under the config lock, and answers with `gitLog` as it now stands.
@@ -305,6 +311,7 @@ const tauriApi: Api = {
   onAuditChanged: (handler) => listen<ChangedPayload>(AUDIT_EVENT, (e) => handler(e.payload)),
   checkUpdate: () => invoke<UpdateView | null>("check_update"),
   installUpdate: () => invoke<void>("install_update"),
+  onUpdateProgress: (handler) => listen<UpdateProgress>(PROGRESS_EVENT, (e) => handler(e.payload)),
   gitlogRepos: (refresh) => invoke<RepoView[]>("gitlog_repos", { refresh }),
   gitlogConfig: () => invoke<GitLogConfig>("gitlog_config"),
   gitlogTick: (ids) => invoke<GitLogConfig>("gitlog_tick", { ids }),
@@ -398,6 +405,7 @@ export const setUpCapture = async () => (await api()).setUpCapture();
 export const updateCaptureHook = async () => (await api()).updateCaptureHook();
 export const checkUpdate = async () => (await api()).checkUpdate();
 export const installUpdate = async () => (await api()).installUpdate();
+export const onUpdateProgress = async (handler: (p: UpdateProgress) => void) => (await api()).onUpdateProgress(handler);
 export const getAudit = async (root: string) => (await api()).getAudit(root);
 export const dismissAudit = async (paths: string[]) => (await api()).dismissAudit(paths);
 export const onAuditChanged = async (handler: (p: ChangedPayload) => void) => (await api()).onAuditChanged(handler);

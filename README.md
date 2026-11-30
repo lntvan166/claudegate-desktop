@@ -42,7 +42,7 @@ chmod +x ClaudeGate_<version>_amd64.AppImage
 xattr -dr com.apple.quarantine /Applications/ClaudeGate.app
 ```
 
-**Updates.** The app checks for a new release shortly after it starts and then every six hours. On macOS and the AppImage, "Install and restart" checks the update's signature and replaces the app. The app never changes a `.deb` install; it shows an `apt install` command to copy instead.
+**Updates.** The app checks for a new release shortly after it starts and then every six hours. On macOS and the AppImage, "Install and restart" checks the update's signature and replaces the app. A `.deb` install updates in-app too: "Install and restart" downloads the new `.deb`, checks its signature, and installs it with `apt-get` after a system password prompt. The `apt install` command is still there to copy ("Or copy the command"), and it is the only option for a Linux copy that did not come from the `.deb`.
 
 ### Set up capture
 

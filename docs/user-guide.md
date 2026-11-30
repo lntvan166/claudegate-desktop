@@ -98,6 +98,7 @@ Installers are on [GitHub Releases](https://github.com/lntvan166/claudegate-desk
 The app checks the latest release 5 seconds after it starts and then every six hours. When a newer version is out, an "Update" chip appears in the header:
 
 - **macOS and AppImage:** "Install and restart" downloads the update, checks its signature against the public key in `tauri.conf.json`, and replaces the app.
-- **`.deb`:** the app never touches a package dpkg owns. It shows a `curl … && pkexec apt install` command to copy.
+- **`.deb`** (the running app is `/usr/bin/claudegate-desktop` from the `claude-gate` package, on amd64): "Install and restart" downloads `ClaudeGate_<version>_amd64.deb` and its `.sig` from the release into a fresh private folder (`$XDG_RUNTIME_DIR`, else the cache folder), checks the signature against the same public key, and only then runs `pkexec apt-get install` on it. The button reads "Downloading…", then "Waiting for your password…" while the system password prompt is up, then "Installing…"; after apt finishes the app restarts into the new version. Dismissing the prompt says "Update cancelled" and changes nothing; an apt failure shows apt's last lines. The downloaded files are deleted either way. "Or copy the command" still shows the `curl … && pkexec apt install` command.
+- **Any other Linux copy** (a binary copied by hand, another distro, not amd64): it shows the command to copy.
 
-A failed check (offline) shows nothing. The update check writes no ClaudeGate state.
+A failed check (offline) shows nothing. Updating writes no ClaudeGate state.

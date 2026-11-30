@@ -1,6 +1,7 @@
 // Dev-only fixtures for previewing the UI in a plain browser (`npm run dev`, no Tauri).
 // Loaded through a DEV-guarded dynamic import in api.ts, so it never ships.
 import type { AuditView } from "./audit";
+import type { UpdateProgress, UpdateStage } from "./update";
 import type {
   Api,
   CaptureView,
@@ -478,6 +479,7 @@ function mockSettings(root: string | null): SettingsView {
 const delay = <T>(v: T) => new Promise<T>((r) => setTimeout(() => r(structuredClone(v)), 120));
 
 const handlers = new Set<(p: ChangedPayload) => void>();
+const progressHandlers = new Set<(p: UpdateProgress) => void>();
 /** Dev preview only: how many times `__mock.rewrite` has written each path again. */
 const rewrites: Record<string, number> = {};
 /** Dev preview only: pending files `__mock.deleteOnDisk` removed. */
@@ -1323,22 +1325,46 @@ export const mockApi: Api = {
       capture: { ...capture },
     };
   },
-  // `?update=deb|app`: a newer release is out; otherwise this is the latest.
+  // `?update=deb|app|manual`: a newer release is out; otherwise this is the latest. A .deb install
+  // walks through the install stages; `?updateResult=cancel|fail` ends it the way pkexec/apt would.
   checkUpdate: () => {
     const kind = new URLSearchParams(location.search).get("update");
     if (!kind) return delay(null);
-    const deb = kind === "deb";
+    const installKind = kind === "deb" ? "deb" : kind === "manual" ? "manual" : "updater";
     return delay({
       version: "0.3.0",
       current: "0.2.0",
       notes: "Faster diff loading.",
-      canInstall: !deb,
-      command: deb
-        ? "curl -fL -o ~/Downloads/ClaudeGate_0.3.0_amd64.deb https://github.com/lntvan166/claudegate-desktop/releases/download/v0.3.0/ClaudeGate_0.3.0_amd64.deb && pkexec apt install -y ~/Downloads/ClaudeGate_0.3.0_amd64.deb"
-        : null,
+      canInstall: installKind !== "manual",
+      installKind,
+      command:
+        installKind === "updater"
+          ? null
+          : "curl -fL -o ~/Downloads/ClaudeGate_0.3.0_amd64.deb https://github.com/lntvan166/claudegate-desktop/releases/download/v0.3.0/ClaudeGate_0.3.0_amd64.deb && pkexec apt install -y ~/Downloads/ClaudeGate_0.3.0_amd64.deb",
     });
   },
-  installUpdate: () => delay(undefined),
+  installUpdate: async () => {
+    const q = new URLSearchParams(location.search);
+    if (q.get("update") !== "deb") return delay(undefined);
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const stage = (s: UpdateStage) => progressHandlers.forEach((h) => h({ stage: s }));
+    stage("downloading");
+    await wait(1200);
+    stage("password");
+    await wait(2000);
+    const result = q.get("updateResult");
+    if (result === "cancel") throw "Update cancelled";
+    stage("installing");
+    await wait(1500);
+    if (result === "fail")
+      throw "Installing the update failed (exit 100):\nE: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 4242 (apt)\nE: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), is another process using it?";
+    // The real app restarts here; the preview stays on "Installing…".
+    await new Promise(() => {});
+  },
+  onUpdateProgress: async (handler) => {
+    progressHandlers.add(handler);
+    return () => void progressHandlers.delete(handler);
+  },
 };
 
 /**

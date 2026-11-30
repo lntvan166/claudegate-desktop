@@ -511,10 +511,14 @@ dependencies = [
 name = "claudegate-desktop"
 version = "0.4.1"
 dependencies = [
+ "base64 0.23.1",
  "claudegate-core",
  "dirs 5.0.1",
  "gtk",
+ "minisign-verify",
  "notify",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tauri",

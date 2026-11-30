@@ -31,7 +31,13 @@ const FORBIDDEN: &[&str] = &[
     "atomic_write_bytes(",
 ];
 
-const ALLOWED: &[&str] = &["src-tauri/src/config.rs", "core/src/store.rs", "core/src/workspace_write.rs"];
+// `update_temp.rs`: the .deb update's private download directory and package, removed after.
+const ALLOWED: &[&str] = &[
+    "src-tauri/src/config.rs",
+    "core/src/store.rs",
+    "core/src/workspace_write.rs",
+    "src-tauri/src/update_temp.rs",
+];
 
 fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = fs::read_dir(dir) else { return };

@@ -1,9 +1,18 @@
 <script lang="ts">
   import { popoverLeft } from "../lib/popover";
   import { onMount } from "svelte";
-  import { checkUpdate, installUpdate } from "../lib/api";
+  import { checkUpdate, installUpdate, onUpdateProgress } from "../lib/api";
   import { writeClipboard } from "../lib/clipboard";
-  import { FIRST_CHECK_MS, RECHECK_MS, chipLabel, summary, type UpdateView } from "../lib/update";
+  import {
+    FIRST_CHECK_MS,
+    RECHECK_MS,
+    busyLabel,
+    chipLabel,
+    isCancel,
+    summary,
+    type UpdateStage,
+    type UpdateView,
+  } from "../lib/update";
 
   // Nothing shows until a newer release exists; a failed check (offline) stays silent.
   let update: UpdateView | null = $state(null);
@@ -11,6 +20,17 @@
   let busy = $state(false);
   let copied = $state(false);
   let error: string | null = $state(null);
+  /** A dismissed password prompt: said plainly, not as an error. */
+  let note: string | null = $state(null);
+  /** Where a .deb install has got to, from the backend's progress events. */
+  let stage: UpdateStage | null = $state(null);
+  /** A .deb install shows its terminal command only on request. */
+  let showCommand = $state(false);
+  /** The command is shown: always for a copy that can't update itself, on request for a .deb. */
+  const commandShown = $derived.by(() => {
+    const u = update as UpdateView | null;
+    return !!u?.command && (!u.canInstall || showCommand);
+  });
 
   let wrap: HTMLDivElement | undefined = $state();
   let chip: HTMLButtonElement | undefined = $state();
@@ -42,11 +62,16 @@
   async function install() {
     busy = true;
     error = null;
+    note = null;
+    stage = null;
     try {
       await installUpdate(); // restarts the app on success
     } catch (e) {
-      error = String(e);
+      const msg = String(e);
+      if (isCancel(msg)) note = msg;
+      else error = msg;
       busy = false;
+      stage = null;
     }
   }
 
@@ -76,7 +101,14 @@
   onMount(() => {
     const first = setTimeout(() => void check(), FIRST_CHECK_MS);
     const every = setInterval(() => void check(), RECHECK_MS);
+    let unlisten: (() => void) | undefined;
+    let gone = false;
+    void onUpdateProgress((p) => {
+      if (busy) stage = p.stage;
+    }).then((u) => (gone ? u() : (unlisten = u)));
     return () => {
+      gone = true;
+      unlisten?.();
       clearTimeout(first);
       clearInterval(every);
     };
@@ -94,7 +126,7 @@
       aria-haspopup="dialog"
       aria-expanded={open}
       title="A newer ClaudeGate is available"
-      onclick={() => (open ? close() : ((open = true), (error = null)))}
+      onclick={() => (open ? close() : ((open = true), (error = null), (note = null)))}
     >
       <span class="dot" aria-hidden="true"></span>
       <span class="chip-text">{chipLabel(update)}</span>
@@ -105,7 +137,7 @@
       <div class="pop" style:left={popLeft === null ? undefined : `${popLeft}px`} style:right={popLeft === null ? undefined : "auto"} role="dialog" aria-label="Update" data-confirm tabindex="-1" {onkeydown}>
         <p class="title">ClaudeGate {update.version}</p>
         <p class="body">{summary(update)}</p>
-        {#if update.command}
+        {#if commandShown}
           <code class="cmd">{update.command}</code>
         {/if}
         {#if update.notes}
@@ -114,16 +146,25 @@
         {#if error}
           <p class="banner error" role="alert">{error}</p>
         {/if}
+        {#if note}
+          <p class="banner note" role="status">{note}</p>
+        {/if}
         <div class="buttons">
           {#if update.canInstall}
-            <button class="btn go" disabled={busy} onclick={() => void install()}>
-              {busy ? "Installing…" : "Install and restart"}
+            <button class="btn go" disabled={busy} aria-live="polite" onclick={() => void install()}>
+              {busy ? busyLabel(stage) : "Install and restart"}
             </button>
+            {#if commandShown}
+              <button class="btn" disabled={busy} onclick={() => void copy()}>{copied ? "Copied" : "Copy command"}</button>
+            {/if}
           {:else}
             <button class="btn go" onclick={() => void copy()}>{copied ? "Copied" : "Copy command"}</button>
           {/if}
           <button class="btn" disabled={busy} onclick={() => close()}>Later</button>
         </div>
+        {#if update.canInstall && update.command && !showCommand}
+          <button class="link" disabled={busy} onclick={() => (showCommand = true)}>Or copy the command</button>
+        {/if}
       </div>
     {/if}
   </div>
@@ -211,6 +252,27 @@
     color: var(--error-ink);
     background: var(--error-bg);
     overflow-wrap: anywhere;
+    white-space: pre-line; /* apt's last lines, one per line */
+  }
+  .banner.note {
+    padding: 8px 10px;
+    border-radius: var(--radius-control);
+    color: var(--text);
+    background: var(--hover);
+  }
+  .link {
+    justify-self: start;
+    padding: 0;
+    color: var(--muted);
+    font-size: var(--fs-small);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .link:hover:not(:disabled) {
+    color: var(--text);
+  }
+  .link:disabled {
+    opacity: 0.6;
   }
   .buttons {
     display: flex;
