@@ -21,6 +21,7 @@ import type { ChangedFile, FileSide, FileView } from "../gitlog/changes";
 import type { CombinedLeft, CombinedView } from "../gitlog/combined";
 import type { BlameLine } from "../gitlog/blame";
 import type { BranchName, CompareFiles, CompareView, Pair, SideCommit } from "../gitlog/compare";
+import type { UncommittedSide, UncommittedView } from "../gitlog/uncommitted";
 
 export type { AuditView, CaptureView, HookReplacedView, HookView, InstallView, UpdateView };
 export type { GitLogConfig, RepoView };
@@ -237,8 +238,11 @@ export interface Api {
   gitlogChanges(repo: string, sha: string): Promise<ChangedFile[]>;
   /** One side of a changed file: before is the first parent's version (a rename's old path), after the commit's. */
   gitlogFile(repo: string, sha: string, path: string, side: FileSide, from?: string): Promise<FileView>;
-  /** The working-tree path of a changed file in the checkout the commit lives in (`source`: the row's), or rejects when it is gone. Read-only. */
-  gitlogWorktreeFile(repo: string, path: string, source?: string): Promise<string>;
+  /**
+   * The working-tree path of a changed file in the checkout the commit lives in (`source`: the row's), or rejects when it is gone.
+   * With `checkout` (the Uncommitted side), that exact checkout of the repository instead. Read-only.
+   */
+  gitlogWorktreeFile(repo: string, path: string, source?: string, checkout?: string): Promise<string>;
   /** Opens the commit's page on its remote in the system browser; false when the remote has no link. */
   gitlogOpenRemote(repo: string, sha: string): Promise<boolean>;
   /** Combined Changes (gitlog_combined.rs): the selected commits, each file once. A refused request supersedes nothing. */
@@ -276,6 +280,13 @@ export interface Api {
   gitlogCompareCommits(queryId: number, repo: string, side: "left" | "right", leftSha: string, rightSha: string, max: number): Promise<SideCommit[]>;
   /** Branch names across `repos` for the picker, with how many repositories have each. */
   gitlogBranches(repos: string[]): Promise<BranchName[]>;
+  /**
+   * The Uncommitted side (gitlog_uncommitted.rs): each checkout of `repos` with uncommitted files. Starts query `queryId` on the
+   * window's `#uncommitted` channel, superseding the previous one. A refused request supersedes nothing.
+   */
+  gitlogUncommitted(queryId: number, repos: string[]): Promise<UncommittedView>;
+  /** One side of an uncommitted file: the checkout's HEAD, its index (stage 0) or its working tree. `checkout` is a `CheckoutUncommitted.path`. */
+  gitlogUncommittedFile(repo: string, checkout: string, path: string, side: UncommittedSide): Promise<FileView>;
 }
 
 const tauriApi: Api = {
@@ -331,7 +342,7 @@ const tauriApi: Api = {
   gitlogMessage: (repo, sha) => invoke<string>("gitlog_message", { repo, sha }),
   gitlogChanges: (repo, sha) => invoke<ChangedFile[]>("gitlog_changes", { repo, sha }),
   gitlogFile: (repo, sha, path, side, from) => invoke<FileView>("gitlog_file", { repo, sha, path, side, from: from ?? null }),
-  gitlogWorktreeFile: (repo, path, source) => invoke<string>("gitlog_worktree_file", { repo, path, source }),
+  gitlogWorktreeFile: (repo, path, source, checkout) => invoke<string>("gitlog_worktree_file", { repo, path, source, checkout: checkout ?? null }),
   gitlogOpenRemote: (repo, sha) => invoke<boolean>("gitlog_open_remote", { repo, sha }),
   gitlogCombined: (queryId, items) => invoke<CombinedView>("gitlog_combined", { queryId, items }),
   gitlogCombinedLeft: (queryId, repo, last, path, without, leftId) => invoke<CombinedLeft>("gitlog_combined_left", { queryId, repo, last, path, without, leftId }),
@@ -350,6 +361,8 @@ const tauriApi: Api = {
   gitlogCompareFiles: (queryId, repo, leftSha, rightSha, base) => invoke<CompareFiles>("gitlog_compare_files", { queryId, repo, leftSha, rightSha, base }),
   gitlogCompareCommits: (queryId, repo, side, leftSha, rightSha, max) => invoke<SideCommit[]>("gitlog_compare_commits", { queryId, repo, side, leftSha, rightSha, max }),
   gitlogBranches: (repos) => invoke<BranchName[]>("gitlog_branches", { repos }),
+  gitlogUncommitted: (queryId, repos) => invoke<UncommittedView>("gitlog_uncommitted", { queryId, repos }),
+  gitlogUncommittedFile: (repo, checkout, path, side) => invoke<FileView>("gitlog_uncommitted_file", { repo, checkout, path, side }),
 };
 
 let chosen: Promise<Api> | undefined;
@@ -431,8 +444,8 @@ export const gitlogMessage = async (repo: string, sha: string) => (await api()).
 export const gitlogChanges = async (repo: string, sha: string) => (await api()).gitlogChanges(repo, sha);
 export const gitlogFile = async (repo: string, sha: string, path: string, side: FileSide, from?: string) =>
   (await api()).gitlogFile(repo, sha, path, side, from);
-export const gitlogWorktreeFile = async (repo: string, path: string, source?: string) =>
-  (await api()).gitlogWorktreeFile(repo, path, source);
+export const gitlogWorktreeFile = async (repo: string, path: string, source?: string, checkout?: string) =>
+  (await api()).gitlogWorktreeFile(repo, path, source, checkout);
 export const gitlogOpenRemote = async (repo: string, sha: string) => (await api()).gitlogOpenRemote(repo, sha);
 export const gitlogCombined = async (queryId: number, items: { repo: string; sha: string }[]) => (await api()).gitlogCombined(queryId, items);
 export const gitlogCombinedLeft = async (queryId: number, repo: string, last: string, path: string, without: string[], leftId: number) =>
@@ -456,3 +469,6 @@ export const gitlogCompareFiles = async (queryId: number, repo: string, leftSha:
 export const gitlogCompareCommits = async (queryId: number, repo: string, side: "left" | "right", leftSha: string, rightSha: string, max: number) =>
   (await api()).gitlogCompareCommits(queryId, repo, side, leftSha, rightSha, max);
 export const gitlogBranches = async (repos: string[]) => (await api()).gitlogBranches(repos);
+export const gitlogUncommitted = async (queryId: number, repos: string[]) => (await api()).gitlogUncommitted(queryId, repos);
+export const gitlogUncommittedFile = async (repo: string, checkout: string, path: string, side: UncommittedSide) =>
+  (await api()).gitlogUncommittedFile(repo, checkout, path, side);

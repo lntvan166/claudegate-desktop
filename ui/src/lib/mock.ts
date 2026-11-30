@@ -23,6 +23,7 @@ import type {
 import type { FilterView, PageView, RowView } from "../gitlog/log";
 import type { ChangedFile, FileView } from "../gitlog/changes";
 import type { CombinedFile, CombinedLeft, CombinedRepo, CombinedView } from "../gitlog/combined";
+import type { CheckoutUncommitted, RepoUncommitted, UncommittedFile, UncommittedView } from "../gitlog/uncommitted";
 import { mirror, pushRecent, type BranchName, type CompareFiles, type CompareRow, type Pair, type RepoCompare, type SideCommit } from "../gitlog/compare";
 import { DEFAULT_GITLOG_CONFIG, SCAN_DEPTH_MAX, type GitLogConfig, type RepoView } from "../gitlog/repos";
 import { DEFAULT_PROTECTED, globMatcher, type ExcludeOwner, type Resolved } from "./settings";
@@ -930,6 +931,8 @@ const gitlogMock: Pick<
   | "gitlogCompareFiles"
   | "gitlogCompareCommits"
   | "gitlogBranches"
+  | "gitlogUncommitted"
+  | "gitlogUncommittedFile"
 > = {
   gitlogRepos: async () => {
     await new Promise((r) => setTimeout(r, 300));
@@ -1040,9 +1043,9 @@ const gitlogMock: Pick<
     const text = side === "before" ? before : after;
     return text === null ? { kind: "missing" } : { kind: "text", value: text };
   },
-  gitlogWorktreeFile: async (repo, path) => {
+  gitlogWorktreeFile: async (repo, path, _source, checkout) => {
     if (path.startsWith("docs/old") || path.startsWith("scripts/")) throw `${path} is no longer in the working tree`;
-    return `${repo.replace(/\/\.git\/?$/, "")}/${path}`;
+    return `${checkout ?? repo.replace(/\/\.git\/?$/, "")}/${path}`;
   },
   gitlogOpenRemote: async (repo, sha) => {
     if (repo.includes("legacy-billing")) return false;
@@ -1122,7 +1125,71 @@ const gitlogMock: Pick<
       .filter((b) => b.count > 0)
       .sort((a, b) => b.count - a.count || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   },
+  gitlogUncommitted: async (queryId, repos) => {
+    await new Promise((r) => setTimeout(r, 200));
+    return mockUncommitted(queryId, repos);
+  },
+  gitlogUncommittedFile: async (_repo, checkout, path, side): Promise<FileView> => {
+    await new Promise((r) => setTimeout(r, 40));
+    if (path.endsWith(".png")) return { kind: "binary" };
+    if (side === "worktree" && checkout.endsWith("/hotfix") && path === "src/app.ts") {
+      return { kind: "text", value: "export const app = {\n<<<<<<< HEAD\n  retries: 3,\n=======\n  retries: 5,\n>>>>>>> main\n};\n" };
+    }
+    const word = { head: "base", index: "staged", worktree: "latest" }[side];
+    return { kind: "text", value: `// ${path}\nexport const version = "${word}";\n` };
+  },
 };
+
+/** `?uncommitted=many`: 500 untracked files and 120 more in shop-api; `none`: nothing; `error`: an error row in legacy-billing. */
+function mockUncommitted(queryId: number, ids: string[]): UncommittedView {
+  const mode = new URLSearchParams(location.search).get("uncommitted");
+  if (mode === "none") return { queryId, repos: [] };
+  const f = (stage: UncommittedFile["stage"], path: string, status: UncommittedFile["status"], from: string | null = null, conflict: string | null = null): UncommittedFile => ({
+    stage,
+    path,
+    status,
+    from,
+    conflict,
+    submodule: false,
+  });
+  const byPath: Record<string, { files: UncommittedFile[]; moreUntracked?: number; error?: string }> = {
+    [SHOP]:
+      mode === "many"
+        ? { files: Array.from({ length: 500 }, (_, i) => f("untracked", `notes/scratch/n${i}.md`, "added")), moreUntracked: 120 }
+        : {
+            files: [
+              f("staged", "src/app.ts", "modified"),
+              f("unstaged", "src/app.ts", "modified"),
+              f("staged", "src/new.ts", "renamed", "src/old.ts"),
+              f("untracked", "notes/todo.md", "added"),
+            ],
+          },
+    [WT]: { files: [f("untracked", "wt.txt", "added")] },
+    [`${UMBRELLA}/umbrella-web/.worktrees/hotfix`]: { files: [f("conflicted", "src/app.ts", "modified", null, "UU")] },
+  };
+  if (mode === "error") byPath[BILLING] = { files: [], error: "fatal: not a git repository" };
+  const repos: RepoUncommitted[] = [];
+  for (const id of ids) {
+    const r = gitRepos.find((g) => g.id === id);
+    if (!r || repos.some((x) => x.repo === id)) continue;
+    const checkouts: CheckoutUncommitted[] = [];
+    for (const c of r.checkouts) {
+      const got = byPath[c.path];
+      if (!got) continue;
+      checkouts.push({
+        path: c.path,
+        isMain: c.isMain,
+        branch: c.branch,
+        head: c.head,
+        files: structuredClone(got.files),
+        moreUntracked: got.moreUntracked ?? 0,
+        error: got.error ?? null,
+      });
+    }
+    if (checkouts.length) repos.push({ repo: id, checkouts });
+  }
+  return { queryId, repos };
+}
 
 export const mockApi: Api = {
   getAudit: (root) => delay(mockAudit(root)),

@@ -1,8 +1,9 @@
 //! The Git log view's backend: a pooled, cancellable `git` runner and the `gitlog_*` commands.
 //!
 //! Read-only. Every child is a `git` read (`log`, `show`, `cat-file`, `rev-parse`, `config
-//! --get`, `remote get-url`, `worktree list`, `rev-list`) with optional locks off, so not even
-//! the index is refreshed. Nothing here writes a file.
+//! --get`, `remote get-url`, `worktree list`, `rev-list`, `status`) with optional locks off, so
+//! not even the index is refreshed (`status` also runs with fsmonitor off). Nothing here writes a
+//! file.
 //!
 //! - **Pool.** At most `PARALLEL` (16) children run at once, across every command.
 //! - **Cancellation.** A child started for a query is tagged with its window and `query_id`.
@@ -37,6 +38,8 @@ pub const RESERVED: usize = 2;
 pub const MAX_FILE: u64 = 2 * 1024 * 1024;
 /// The error a superseded query's call returns. The UI also gates on `query_id`.
 pub const STALE: &str = "stale query";
+/// A checkout the webview named that is not one of the repository's own.
+pub const BAD_CHECKOUT: &str = "Not a checkout of this repository";
 
 // ---------------------------------------------------------------------------------------------
 // The runner
@@ -435,7 +438,7 @@ impl From<HistoryFile> for HistoryFileView {
 }
 
 /// The UI's word for a status.
-fn status_word(s: &FileStatus) -> &'static str {
+pub(crate) fn status_word(s: &FileStatus) -> &'static str {
     match s {
         FileStatus::Added => "added",
         FileStatus::Modified => "modified",
@@ -754,6 +757,24 @@ impl GitLog {
 
     pub(crate) fn cwd_of(&self, repo: &str) -> Result<PathBuf, String> {
         self.cached().iter().find(|r| r.id == repo).map(main_path).ok_or_else(|| "Unknown repository; refresh the list".to_string())
+    }
+
+    /// The checkout of `repo` whose path is exactly `checkout`: one of the backend's own, never a
+    /// path from the caller, and never a fallback to the main checkout.
+    pub(crate) fn checkout_of(&self, repo: &str, checkout: &str) -> Result<PathBuf, String> {
+        let all = self.cached();
+        let r = all.iter().find(|r| r.id == repo).ok_or_else(|| "Unknown repository; refresh the list".to_string())?;
+        r.checkouts.iter().find(|c| c.path == checkout).map(|c| PathBuf::from(&c.path)).ok_or_else(|| BAD_CHECKOUT.to_string())
+    }
+
+    /// The working-tree file for "Open in editor". With `checkout` (the Uncommitted side), that
+    /// exact checkout of the repository; otherwise the checkout a commit's `source` lives in.
+    pub fn worktree_path(&self, repo: &str, path: &str, source: Option<&str>, checkout: Option<&str>) -> Result<String, String> {
+        let root = match checkout {
+            Some(c) => self.checkout_of(repo, c)?,
+            None => self.cached().iter().find(|r| r.id == repo).map(|r| checkout_path(r, source)).ok_or_else(|| "Unknown repository; refresh the list".to_string())?,
+        };
+        worktree_file(&root, path)
     }
 
     /// One page of the merged log. `more: false` starts query `query_id` (superseding the
@@ -1123,7 +1144,7 @@ impl GitLog {
     }
 
     /// The object `spec` names. No such object: missing. The size first, so a huge blob is never read.
-    fn blob_view(&self, cwd: &Path, spec: &str) -> Result<FileView, String> {
+    pub(crate) fn blob_view(&self, cwd: &Path, spec: &str) -> Result<FileView, String> {
         let size = match self.runner.text(None, cwd, &["cat-file", "-s", spec]) {
             Ok(s) => s,
             Err(RunError::Failed(_)) => return Ok(FileView::Missing),
@@ -1268,14 +1289,11 @@ pub async fn gitlog_file(
 /// repository (as `gitlog_changes` reports it) and the file must still be there. A commit's file
 /// may be gone by now (deleted or renamed later), which is an error, never a new empty buffer.
 /// Read-only: nothing is created.
+/// `checkout`, when given, must be the exact path of one of the repository's checkouts.
 #[tauri::command]
-pub async fn gitlog_worktree_file(repo: String, path: String, source: Option<String>, state: tauri::State<'_, GitLogState>) -> Result<String, String> {
+pub async fn gitlog_worktree_file(repo: String, path: String, source: Option<String>, checkout: Option<String>, state: tauri::State<'_, GitLogState>) -> Result<String, String> {
     let gl = state.inner().0.clone();
-    crate::commands::blocking(move || {
-        let root = gl.cached().iter().find(|r| r.id == repo).map(|r| checkout_path(r, source.as_deref())).ok_or_else(|| "Unknown repository; refresh the list".to_string())?;
-        worktree_file(&root, &path)
-    })
-    .await?
+    crate::commands::blocking(move || gl.worktree_path(&repo, &path, source.as_deref(), checkout.as_deref())).await?
 }
 
 /// The checkout a commit's `source` (`RowView.source`: `HEAD`, `refs/heads/<b>`, a branch name or a
