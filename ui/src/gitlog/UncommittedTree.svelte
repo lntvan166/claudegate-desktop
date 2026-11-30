@@ -323,7 +323,7 @@
             data-id={r.id}
             tabindex={tabId === r.id ? 0 : -1}
             style:padding-left="{pad(r.depth) + 20}px"
-            title={r.text}
+            title={r.kind === "error" ? r.title : r.text}
           >
             <span class="name">{r.text}</span>
           </div>

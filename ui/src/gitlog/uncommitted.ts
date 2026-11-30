@@ -18,6 +18,8 @@ export type CheckoutUncommitted = {
   files: UncommittedFile[];
   moreUntracked: number;
   error: string | null;
+  /** The read failed because the checkout's folder is gone (a stale worktree). */
+  gone: boolean;
 };
 
 export type RepoUncommitted = { repo: string; checkouts: CheckoutUncommitted[] };
@@ -121,7 +123,16 @@ export type UncRow =
   | { kind: "folder"; id: string; depth: number; repo: string; checkout: CheckoutUncommitted; node: UncNode }
   | { kind: "file"; id: string; depth: number; repo: string; checkout: CheckoutUncommitted; node: UncNode; file: UncommittedFile }
   | { kind: "more"; id: string; depth: number; repo: string; checkout: CheckoutUncommitted; text: string }
-  | { kind: "error"; id: string; depth: number; repo: string; checkout: CheckoutUncommitted; text: string };
+  | { kind: "error"; id: string; depth: number; repo: string; checkout: CheckoutUncommitted; text: string; title: string };
+
+export const WORKTREE_GONE = "This worktree's folder is gone. Run `git worktree prune` in the repository to clean it up.";
+
+/** A checkout's error row: what to do about a stale worktree, else what failed. The tooltip keeps the reason as reported. */
+export function errorText(c: CheckoutUncommitted, error: string): { text: string; title: string } {
+  if (c.gone && !c.isMain) return { text: WORKTREE_GONE, title: error };
+  const text = `Couldn't read ${checkoutLabel(c).name}: ${error}`;
+  return { text, title: text };
+}
 
 export const repoRowId = (repo: string) => `r:${repo}`;
 export const checkoutRowId = (repo: string, checkout: string) => `c:${repo}\u0001${checkout}`;
@@ -143,7 +154,7 @@ export function uncommittedRows(view: UncommittedView, collapsed: ReadonlySet<st
       out.push({ kind: "checkout", id: cid, depth: 1, repo: r.repo, checkout: c });
       if (collapsed.has(cid)) continue;
       if (c.error) {
-        out.push({ kind: "error", id: `e:${cid}`, depth: 2, repo: r.repo, checkout: c, text: `Couldn't read ${checkoutLabel(c).name}: ${c.error}` });
+        out.push({ kind: "error", id: `e:${cid}`, depth: 2, repo: r.repo, checkout: c, ...errorText(c, c.error) });
         continue;
       }
       const prefix = folderRowId(r.repo, c.path, "");
@@ -193,7 +204,7 @@ export class UncommittedLoad {
   state: UncommittedState = EMPTY_UNCOMMITTED;
 
   constructor(
-    private readonly fetch: (id: number, repos: string[]) => Promise<UncommittedView>,
+    private readonly fetch: (id: number, repos: string[], limit?: number) => Promise<UncommittedView>,
     private readonly onstate: (s: UncommittedState) => void,
     private readonly gate: QueryGate = queryGate,
   ) {}
@@ -208,13 +219,14 @@ export class UncommittedLoad {
     this.onstate(s);
   }
 
-  async start(repos: string[]): Promise<void> {
+  /** `limit`: status reads run at once (the backend's default, 8, when left out). */
+  async start(repos: string[], limit?: number): Promise<void> {
     const id = this.gate.begin();
     this.current = id;
     const ask = [...repos];
     this.set({ ...this.state, loading: true, error: null });
     try {
-      const view = await this.fetch(id, ask);
+      const view = await this.fetch(id, ask, limit);
       if (id !== this.current) return;
       // An answer for another query id is no answer to this one.
       if (view.queryId !== id) return this.set({ ...this.state, loading: false, error: null });
@@ -250,11 +262,34 @@ export function switchCount(n: number | null): string | null {
   return n === null || n === 0 ? null : String(n);
 }
 
-/** Window focus reads again at most this often. */
+/** Window focus reads again at most this often, counted from when the last read landed. */
 export const FOCUS_REFRESH_MS = 5000;
 
-export function focusRefreshDue(now: number, lastStart: number | null): boolean {
-  return lastStart === null || now - lastStart >= FOCUS_REFRESH_MS;
+/**
+ * Whether window focus may start a read. Never while one is in flight: a new start supersedes
+ * (and kills) the running one, so a sweep slower than the throttle would never finish. The
+ * throttle runs from when the last read landed, not from when it started.
+ */
+export function focusRefreshDue(now: number, lastLanded: number | null, loading: boolean): boolean {
+  if (loading) return false;
+  return lastLanded === null || now - lastLanded >= FOCUS_REFRESH_MS;
+}
+
+/** Status reads at once for a focus read while the Commits side shows: it leaves the pool to log paging. */
+export const FOCUS_BACKGROUND_AT_ONCE = 2;
+
+/**
+ * How a read started by window focus runs: `null` skips it, else `limit` caps the status reads
+ * run at once (`undefined`: the backend's default). Nothing ticked reads nothing. On the Commits
+ * side it is a background read of the switch's count: skipped while the log is paging, and at
+ * most [`FOCUS_BACKGROUND_AT_ONCE`] reads at once otherwise. On the Uncommitted side it is the
+ * shown view and runs at full width.
+ */
+export function focusRead(o: { ticked: number; uncommittedShown: boolean; logPaging: boolean }): { limit: number | undefined } | null {
+  if (o.ticked === 0) return null;
+  if (o.uncommittedShown) return { limit: undefined };
+  if (o.logPaging) return null;
+  return { limit: FOCUS_BACKGROUND_AT_ONCE };
 }
 
 /** The count, only when the shown view was read for exactly the repositories ticked now. */

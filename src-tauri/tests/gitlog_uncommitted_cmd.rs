@@ -450,6 +450,8 @@ fn a_failing_checkout_is_an_error_row() {
     let r = &v.repos[0];
     let det = checkout(r, &fx.det);
     assert!(det.error.as_deref().is_some_and(|e| e.contains("missing")), "{:?}", det.error);
+    assert!(det.gone, "its folder is gone");
+    assert!(!checkout(r, &fx.main).gone);
     assert_eq!(det.head.as_deref(), Some(fx.c0.as_str()), "from discovery");
     assert!(det.files.is_empty());
     assert_eq!(checkout(r, &fx.main).error, None);
@@ -467,16 +469,13 @@ fn a_failing_checkout_is_an_error_row() {
     assert_eq!(v.repos[0].checkouts.len(), 1);
     let e = v.repos[0].checkouts[0].error.clone().unwrap();
     assert!(e.starts_with("fatal: not a git repository"), "{e}");
+    assert!(!v.repos[0].checkouts[0].gone, "the folder is there; git refused it");
 }
 
 /// A git wrapper that never answers in a folder named `*slow*`, and is plain git elsewhere.
 /// Copied from `gitlog_combined_cmd.rs`.
 fn slow_git(dir: &Path) -> PathBuf {
-    let p = dir.join("slowgit");
-    std::fs::write(&p, "#!/bin/sh\ncase \"$(pwd -P)\" in *slow*) exec sleep 30;; esac\nexec git \"$@\"\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-    p
+    gitfix::exe(dir, "slowgit", "#!/bin/sh\ncase \"$(pwd -P)\" in *slow*) exec sleep 30;; esac\nexec git \"$@\"\n")
 }
 
 fn alive(pid: u32) -> bool {
@@ -578,13 +577,10 @@ fn worktree_path_takes_a_checkout() {
 #[cfg(unix)]
 #[test]
 fn index_reads_never_run_fsmonitor() {
-    use std::os::unix::fs::PermissionsExt;
     let fx = web();
     let w = fx.root.join("acme-web");
     let marker = fx.root.join("fsmonitor-ran");
-    let hook = fx.root.join("fsmonitor-hook.sh");
-    std::fs::write(&hook, format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 1\n", marker.display())).unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let hook = gitfix::exe(&fx.root, "fsmonitor-hook.sh", &format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 1\n", marker.display()));
     g(&w, &["config", "core.fsmonitor", &str_of(&hook)]);
 
     let v = fx.g.uncommitted("main", 1, std::slice::from_ref(&fx.id)).unwrap();

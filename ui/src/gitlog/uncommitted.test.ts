@@ -3,7 +3,9 @@ import { QueryGate } from "./log";
 import {
   checkoutLabel,
   countFor,
+  focusRead,
   focusRefreshDue,
+  FOCUS_BACKGROUND_AT_ONCE,
   switchCount,
   uncommittedCount,
   entryKey,
@@ -16,6 +18,7 @@ import {
   uncommittedRows,
   uncommittedSides,
   UncommittedLoad,
+  WORKTREE_GONE,
   type CheckoutUncommitted,
   type UncommittedFile,
   type UncommittedState,
@@ -43,6 +46,7 @@ const ck = (path: string, opts: Partial<CheckoutUncommitted> = {}): CheckoutUnco
   files: [],
   moreUntracked: 0,
   error: null,
+  gone: false,
   ...opts,
 });
 
@@ -123,6 +127,16 @@ describe("uncommitted helpers", () => {
     expect(err[2].kind === "error" && err[2].text).toBe("Couldn't read feat: fatal: x");
     expect(err[2].id).toBe(`e:${err[1].id}`);
     expect(err[2].depth).toBe(2);
+    expect(err[2].kind === "error" && err[2].title).toBe("Couldn't read feat: fatal: x");
+
+    // A stale worktree: what to do, with the reason kept in the tooltip.
+    const why = "The folder /w/acme-web-wt is missing";
+    const gone = uncommittedRows(view(ck("/w/acme-web-wt", { branch: "feat", error: why, gone: true })), new Set());
+    expect(gone[2].kind === "error" && [gone[2].text, gone[2].title]).toEqual([WORKTREE_GONE, why]);
+    expect(WORKTREE_GONE).toBe("This worktree's folder is gone. Run `git worktree prune` in the repository to clean it up.");
+    // The main checkout gone is not a worktree to prune.
+    const main = uncommittedRows(view(ck("/w/acme-web", { isMain: true, branch: "main", error: why, gone: true })), new Set());
+    expect(main[2].kind === "error" && main[2].text).toBe(`Couldn't read Main checkout: ${why}`);
   });
 
   it("which sides a row reads", () => {
@@ -256,10 +270,40 @@ describe("uncommitted helpers", () => {
     expect(switchCount(3)).toBe("3");
   });
 
-  it("focus refresh is throttled", () => {
-    expect(focusRefreshDue(10_000, null)).toBe(true);
-    expect(focusRefreshDue(10_000, 6_000)).toBe(false);
-    expect(focusRefreshDue(11_000, 6_000)).toBe(true);
+  it("focus refresh is throttled from when the last read landed", () => {
+    expect(focusRefreshDue(10_000, null, false)).toBe(true);
+    expect(focusRefreshDue(10_000, 6_000, false)).toBe(false);
+    expect(focusRefreshDue(11_000, 6_000, false)).toBe(true);
+  });
+
+  it("focus never supersedes a read in flight", () => {
+    // A sweep slower than the throttle: still running long after it started, so focus must wait.
+    expect(focusRefreshDue(60_000, null, true)).toBe(false);
+    expect(focusRefreshDue(60_000, 1_000, true)).toBe(false);
+  });
+
+  it("focus reads narrowly behind the Commits side, never while the log pages, never with nothing ticked", () => {
+    expect(focusRead({ ticked: 0, uncommittedShown: true, logPaging: false })).toBeNull();
+    expect(focusRead({ ticked: 0, uncommittedShown: false, logPaging: false })).toBeNull();
+    expect(focusRead({ ticked: 2, uncommittedShown: true, logPaging: true })).toEqual({ limit: undefined });
+    expect(focusRead({ ticked: 2, uncommittedShown: false, logPaging: true })).toBeNull();
+    expect(focusRead({ ticked: 2, uncommittedShown: false, logPaging: false })).toEqual({ limit: FOCUS_BACKGROUND_AT_ONCE });
+    expect(FOCUS_BACKGROUND_AT_ONCE).toBe(2);
+  });
+
+  it("passes the limit to the read", async () => {
+    const asked: (number | undefined)[] = [];
+    const load = new UncommittedLoad(
+      async (id, _r, limit) => {
+        asked.push(limit);
+        return { queryId: id, repos: [] };
+      },
+      () => {},
+      new QueryGate(),
+    );
+    await load.start(["a"], 2);
+    await load.start(["a"]);
+    expect(asked).toEqual([2, undefined]);
   });
 
   it("a count read for other ticks is not shown", () => {

@@ -282,9 +282,10 @@ export interface Api {
   gitlogBranches(repos: string[]): Promise<BranchName[]>;
   /**
    * The Uncommitted side (gitlog_uncommitted.rs): each checkout of `repos` with uncommitted files. Starts query `queryId` on the
-   * window's `#uncommitted` channel, superseding the previous one. A refused request supersedes nothing.
+   * window's `#uncommitted` channel, superseding the previous one. A refused request supersedes nothing. `limit` caps the
+   * status reads run at once (clamped to 1..8; 8 when left out).
    */
-  gitlogUncommitted(queryId: number, repos: string[]): Promise<UncommittedView>;
+  gitlogUncommitted(queryId: number, repos: string[], limit?: number): Promise<UncommittedView>;
   /**
    * One side of an uncommitted file: the checkout's HEAD, its index (stage 0) or its working tree. `checkout` is a `CheckoutUncommitted.path`.
    * `submodule` is the row's flag: a submodule's HEAD and index sides read as `Subproject commit <sha>`.
@@ -364,7 +365,7 @@ const tauriApi: Api = {
   gitlogCompareFiles: (queryId, repo, leftSha, rightSha, base) => invoke<CompareFiles>("gitlog_compare_files", { queryId, repo, leftSha, rightSha, base }),
   gitlogCompareCommits: (queryId, repo, side, leftSha, rightSha, max) => invoke<SideCommit[]>("gitlog_compare_commits", { queryId, repo, side, leftSha, rightSha, max }),
   gitlogBranches: (repos) => invoke<BranchName[]>("gitlog_branches", { repos }),
-  gitlogUncommitted: (queryId, repos) => invoke<UncommittedView>("gitlog_uncommitted", { queryId, repos }),
+  gitlogUncommitted: (queryId, repos, limit) => invoke<UncommittedView>("gitlog_uncommitted", { queryId, repos, limit: limit ?? null }),
   gitlogUncommittedFile: (repo, checkout, path, side, submodule) =>
     invoke<FileView>("gitlog_uncommitted_file", { repo, checkout, path, side, submodule: submodule ?? false }),
 };
@@ -473,6 +474,6 @@ export const gitlogCompareFiles = async (queryId: number, repo: string, leftSha:
 export const gitlogCompareCommits = async (queryId: number, repo: string, side: "left" | "right", leftSha: string, rightSha: string, max: number) =>
   (await api()).gitlogCompareCommits(queryId, repo, side, leftSha, rightSha, max);
 export const gitlogBranches = async (repos: string[]) => (await api()).gitlogBranches(repos);
-export const gitlogUncommitted = async (queryId: number, repos: string[]) => (await api()).gitlogUncommitted(queryId, repos);
+export const gitlogUncommitted = async (queryId: number, repos: string[], limit?: number) => (await api()).gitlogUncommitted(queryId, repos, limit);
 export const gitlogUncommittedFile = async (repo: string, checkout: string, path: string, side: UncommittedSide, submodule?: boolean) =>
   (await api()).gitlogUncommittedFile(repo, checkout, path, side, submodule);

@@ -26,6 +26,13 @@ use crate::gitlog::{channel, file_view_of, status_word, tree_path_ok, FileView, 
 pub const CHANNEL: &str = "uncommitted";
 /// Status reads running at once at most, so the log's paging keeps its slots.
 pub const STATUS_AT_ONCE: usize = 8;
+
+/// How many status reads one sweep may run at once: the caller's `limit` clamped to
+/// `1..=STATUS_AT_ONCE`, [`STATUS_AT_ONCE`] when none is given. A sweep started by window focus
+/// while the Commits side shows asks for fewer, so it leaves the pool to log paging.
+pub fn status_limit(limit: Option<usize>) -> usize {
+    limit.unwrap_or(STATUS_AT_ONCE).clamp(1, STATUS_AT_ONCE)
+}
 /// A working-tree path that leads out of its checkout (through a symlinked folder).
 pub const OUTSIDE: &str = "That file is outside the checkout";
 
@@ -61,6 +68,9 @@ pub struct CheckoutUncommittedView {
     pub more_untracked: usize,
     /// Why this checkout could not be read; the others still are.
     pub error: Option<String>,
+    /// The read failed because the checkout's folder is gone (a stale worktree `git worktree
+    /// prune` would clean up). `error` still says what happened.
+    pub gone: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -114,6 +124,13 @@ impl GitLog {
     /// `uncommitted` channel, superseding (and killing) the previous one. A checkout that fails
     /// is an error row; a clean one is left out, and so is a repository with nothing left.
     pub fn uncommitted(&self, window: &str, query_id: u64, repos: &[String]) -> Result<UncommittedView, String> {
+        self.uncommitted_limited(window, query_id, repos, STATUS_AT_ONCE)
+    }
+
+    /// [`Self::uncommitted`] running at most `at_once` status reads at a time (clamped to
+    /// `1..=STATUS_AT_ONCE`).
+    pub fn uncommitted_limited(&self, window: &str, query_id: u64, repos: &[String], at_once: usize) -> Result<UncommittedView, String> {
+        let at_once = status_limit(Some(at_once));
         // Validation first: a request refused here supersedes nothing.
         let all = self.cached();
         let mut picked: Vec<&Repo> = Vec::new();
@@ -128,7 +145,7 @@ impl GitLog {
             return Err(STALE.into());
         }
         let jobs: Vec<(usize, usize)> = picked.iter().enumerate().flat_map(|(ri, r)| (0..r.checkouts.len()).map(move |ci| (ri, ci))).collect();
-        let reads = par_map_limit(&jobs, STATUS_AT_ONCE, |&(ri, ci)| {
+        let reads = par_map_limit(&jobs, at_once, |&(ri, ci)| {
             let cwd = Path::new(&picked[ri].checkouts[ci].path);
             self.runner.run(Some(&tag), cwd, STATUS_ARGS).map(|out| parse_status(&String::from_utf8_lossy(&out), UNTRACKED_LIMIT))
         });
@@ -143,6 +160,7 @@ impl GitLog {
                 files: Vec::new(),
                 more_untracked: 0,
                 error: Some(why),
+                gone: !Path::new(&c.path).is_dir(),
             };
             let row = match read {
                 Err(RunError::Cancelled) => return Err(STALE.into()),
@@ -160,6 +178,7 @@ impl GitLog {
                         files: st.entries.into_iter().map(UncommittedFileView::from).collect(),
                         more_untracked: st.more_untracked,
                         error: None,
+                        gone: false,
                     }
                 }
             };
@@ -367,7 +386,14 @@ fn read_in(root: &Path, path: &str) -> Result<FileView, Walk> {
 
 /// Every ticked repository's checkouts with uncommitted files.
 #[tauri::command]
-pub async fn gitlog_uncommitted(query_id: u64, repos: Vec<String>, window: tauri::Window, state: tauri::State<'_, GitLogState>) -> Result<UncommittedView, String> {
+/// `limit` caps the status reads run at once (1..=[`STATUS_AT_ONCE`], default [`STATUS_AT_ONCE`]).
+pub async fn gitlog_uncommitted(
+    query_id: u64,
+    repos: Vec<String>,
+    limit: Option<usize>,
+    window: tauri::Window,
+    state: tauri::State<'_, GitLogState>,
+) -> Result<UncommittedView, String> {
     let gl = state.inner().0.clone();
     let label = window.label().to_string();
     crate::commands::blocking(move || {
@@ -376,7 +402,7 @@ pub async fn gitlog_uncommitted(query_id: u64, repos: Vec<String>, window: tauri
             let (roots, depth, exclude) = crate::gitlog::workspace_scan(&crate::config::config_path(), &claudegate_core::paths::claudegate_home());
             gl.repos_for(&roots, depth, &exclude, false);
         }
-        gl.uncommitted(&label, query_id, &repos)
+        gl.uncommitted_limited(&label, query_id, &repos, status_limit(limit))
     })
     .await?
 }

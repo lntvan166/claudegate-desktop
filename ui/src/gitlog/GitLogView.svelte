@@ -75,6 +75,7 @@
     entryKey,
     isNestedRepo,
     countFor,
+    focusRead,
     focusRefreshDue,
     stillListed,
     switchCount,
@@ -635,29 +636,35 @@
   // Read on switching to it, on ↻, and when the ticks change while it shows. Its own diff state,
   // so the commit's open file is still there when Commits comes back.
   let uncState = $state<UncommittedState>(EMPTY_UNCOMMITTED);
-  const uncLoad = new UncommittedLoad((id, list) => gitlogUncommitted(id, list), (s) => onUncommitted(s), queryGate);
+  const uncLoad = new UncommittedLoad((id, list, limit) => gitlogUncommitted(id, list, limit), (s) => onUncommitted(s), queryGate);
   const uncReposKey = $derived(uncOn && repos !== null && configReady ? queryRepos.join("\n") : null);
   let lastUncKey: string | null = null;
   $effect(() => {
     const k = uncReposKey;
     if (k === lastUncKey) return;
     lastUncKey = k;
-    if (k !== null) untrack(startUncommitted);
+    if (k !== null) untrack(() => startUncommitted());
   });
 
   /**
-   * Every read starts here (switch, tick change, ↻, window focus), so the focus throttle counts
-   * them all. Nothing else reads: no timer, no watcher.
+   * Every read starts here (switch, tick change, ↻, window focus). Nothing else reads: no timer,
+   * no watcher. `limit` caps the status reads at once (the backend's 8 when left out).
    */
-  let lastUncStart: number | null = null;
-  function startUncommitted() {
-    lastUncStart = Date.now();
-    void uncLoad.start(queryRepos);
+  function startUncommitted(limit?: number) {
+    void uncLoad.start(queryRepos, limit);
   }
-  /** Coming back to the window in Log mode: read again, at most every FOCUS_REFRESH_MS. Never moves the keyboard. */
+  /** When the last read landed (any read, however started): the focus throttle runs from here. */
+  let lastUncLanded: number | null = null;
+  /**
+   * Coming back to the window in Log mode: read again, at most every FOCUS_REFRESH_MS after the
+   * last read landed, and never over one still running. Behind the Commits side it reads narrowly
+   * and not while the log pages (focusRead). Never moves the keyboard.
+   */
   function onWindowFocus() {
-    if (!active || mode !== "log" || !configReady || repos === null || !focusRefreshDue(Date.now(), lastUncStart)) return;
-    startUncommitted();
+    if (!active || mode !== "log" || !configReady || repos === null) return;
+    if (!focusRefreshDue(Date.now(), lastUncLanded, uncLoad.state.loading)) return;
+    const plan = focusRead({ ticked: queryRepos.length, uncommittedShown: uncOn, logPaging: logBusy });
+    if (plan) startUncommitted(plan.limit);
   }
   /** The switch's number: only for a view read for exactly the repositories ticked now, never "0". */
   const uncCount = $derived(switchCount(countFor(uncState, uncLoad.reposKey, queryRepos)));
@@ -672,6 +679,7 @@
   let uncFocusWanted = false;
   function onUncommitted(s: UncommittedState) {
     uncState = s;
+    if (!s.loading) lastUncLanded = Date.now();
     if (!s.loading && uncFocusWanted) {
       uncFocusWanted = false;
       // Only when the keyboard is still where the switch left it: a read that lands after the user
@@ -1246,7 +1254,7 @@
             active={uncActive}
             {theme}
             onopen={(repo, c, f) => void showUncommittedFile(repo, c, f)}
-            onrefresh={startUncommitted}
+            onrefresh={() => startUncommitted()}
           />
         </div>
       {/if}

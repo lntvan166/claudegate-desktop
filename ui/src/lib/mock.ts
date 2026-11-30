@@ -1125,9 +1125,9 @@ const gitlogMock: Pick<
       .filter((b) => b.count > 0)
       .sort((a, b) => b.count - a.count || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   },
-  gitlogUncommitted: async (queryId, repos) => {
+  gitlogUncommitted: async (queryId, repos, limit) => {
     // Logged so a check can count the reads (window focus is throttled; nothing reads in the background).
-    console.info(`mock gitlogUncommitted #${queryId} (${repos.length} repos)`);
+    console.info(`mock gitlogUncommitted #${queryId} (${repos.length} repos, limit ${limit ?? 8})`);
     await new Promise((r) => setTimeout(r, 200));
     // `?uncommitted=fail`: the first read lands, every later one fails (the last view stays shown).
     if (new URLSearchParams(location.search).get("uncommitted") === "fail" && uncReads++ > 0) throw "git status timed out";
@@ -1163,7 +1163,7 @@ function mockUncommitted(queryId: number, ids: string[]): UncommittedView {
     conflict,
     submodule: false,
   });
-  const byPath: Record<string, { files: UncommittedFile[]; moreUntracked?: number; error?: string }> = {
+  const byPath: Record<string, { files: UncommittedFile[]; moreUntracked?: number; error?: string; gone?: boolean }> = {
     [SHOP]:
       mode === "many"
         ? { files: Array.from({ length: 500 }, (_, i) => f("untracked", `notes/scratch/n${i}.md`, "added")), moreUntracked: 120 }
@@ -1182,7 +1182,10 @@ function mockUncommitted(queryId: number, ids: string[]): UncommittedView {
     [WT]: { files: [f("untracked", "wt.txt", "added"), f("staged", "src/checkout/cart.ts", "added")] },
     [`${UMBRELLA}/umbrella-web/.worktrees/hotfix`]: { files: [f("conflicted", "src/app.ts", "modified", null, "UU")] },
   };
-  if (mode === "error") byPath[BILLING] = { files: [], error: "fatal: not a git repository" };
+  if (mode === "error") {
+    byPath[BILLING] = { files: [], error: "fatal: not a git repository" };
+    byPath[WT] = { files: [], error: `The folder ${WT} is missing`, gone: true };
+  }
   const repos: RepoUncommitted[] = [];
   for (const id of ids) {
     const r = gitRepos.find((g) => g.id === id)!;
@@ -1199,6 +1202,7 @@ function mockUncommitted(queryId: number, ids: string[]): UncommittedView {
         files: structuredClone(got.files),
         moreUntracked: got.moreUntracked ?? 0,
         error: got.error ?? null,
+        gone: got.gone ?? false,
       });
     }
     if (checkouts.length) repos.push({ repo: id, checkouts });
