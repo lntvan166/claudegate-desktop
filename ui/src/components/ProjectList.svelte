@@ -1253,7 +1253,7 @@
     border-color: var(--primary);
     font-weight: 600;
   }
-  .btn.go:hover:not(:disabled) {
+  .btn.go:hover:not(:disabled):not([aria-disabled="true"]) {
     background: color-mix(in srgb, var(--primary) 88%, var(--text));
   }
   .fix {
