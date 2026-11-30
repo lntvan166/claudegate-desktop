@@ -130,7 +130,11 @@
   /** Puts the keyboard in the Repositories pane (App calls it after switching to this view). */
   export function focusStart() {
     if (mode === "compare") return comparePane?.focus();
-    if (uncOn) return uncommittedTree?.focus();
+    // An empty tree has no row to hold the keyboard: the Repositories pane takes it.
+    if (uncOn) {
+      if (!uncommittedTree?.focus()) void repoPane?.focusStart();
+      return;
+    }
     // The commit list when there is one to read; the Repositories pane when nothing is ticked yet.
     if (logList && queryRepos.length > 0) logList.focusList();
     else void repoPane?.focusStart();
@@ -180,6 +184,8 @@
   let side = $state<"commits" | "uncommitted">("commits");
   const uncOn = $derived(mode === "log" && side === "uncommitted");
   let uncommittedTree: UncommittedTree | undefined = $state();
+  let uncButton: HTMLButtonElement | undefined = $state();
+  let uncWrap: HTMLDivElement | undefined = $state();
   async function setSide(s: "commits" | "uncommitted") {
     if (s === side) return;
     side = s;
@@ -648,7 +654,11 @@
     uncState = s;
     if (!s.loading && uncFocusWanted) {
       uncFocusWanted = false;
-      if (uncOn) void tick().then(() => uncommittedTree?.focus());
+      // Only when the keyboard is still where the switch left it: a read that lands after the user
+      // moved on (the Repositories pane, the diff, another view) never takes the focus back.
+      const el = typeof document === "undefined" ? null : document.activeElement;
+      const stayed = !el || el === document.body || el === uncButton || !!uncWrap?.contains(el);
+      if (uncOn && stayed) void tick().then(() => uncommittedTree?.focus());
     }
     if (s.loading || !s.view || s.view === uncShownView) return;
     uncShownView = s.view;
@@ -699,7 +709,8 @@
       if (!uncGate.isCurrent(g)) return;
       // Never left loading: a cut-short read shows no diff and no error; the next answer reads it again.
       uncError = isStale(e) ? null : String(e);
-      if (isStale(e)) uncPane = null;
+      // A failed quiet re-read must not leave the old diff showing beside its error.
+      uncPane = null;
       uncLoading = false;
     }
   }
@@ -708,8 +719,9 @@
     uncOpen
       ? {
           key: `unc:${entryKey(uncOpen.repo, uncOpen.checkout.path, uncOpen.file)}`,
-          path: uncOpen.file.path,
-          rel: uncOpen.file.path,
+          // A nested repository is listed as `dir/`: the header shows its name.
+          path: uncOpen.file.path.replace(/\/+$/, ""),
+          rel: uncOpen.file.path.replace(/\/+$/, ""),
           scope: uncOpen.repo,
           added: 0,
           removed: 0,
@@ -745,9 +757,11 @@
           ? { title: "Nested repository", body: "This folder is a git repository of its own, not added to this one. Open it as its own repository to see its changes." }
           : sub && !pane && !uncLoading && !uncError
             ? SUBMODULE_NOTICE
-            : pane && pane.kind !== "diff"
-              ? paneMessage(pane)
-              : null,
+            : pane?.kind === "missing"
+              ? { title: "Nothing to show", body: "This file is no longer in the index or the working tree. Press ↻ to read the list again." }
+              : pane && pane.kind !== "diff"
+                ? paneMessage(pane)
+                : null,
       tag: f ? { text: UNC_TAG[f.stage], tone: f.status === "deleted" || f.stage === "conflicted" ? ("deleted" as const) : ("new" as const) } : null,
     };
   });
@@ -976,6 +990,10 @@
     if (uncOn) {
       const u = uncOpen;
       if (!u) return false;
+      if (u.file.submodule || isNestedRepo(u.file)) {
+        openError = `${u.file.submodule ? "A submodule" : "A nested repository"} is a folder, not a file: open it as its own repository.`;
+        return false;
+      }
       openError = null;
       try {
         // The checkout the row was listed in, never the main one in its place.
@@ -1166,7 +1184,7 @@
         {#if mode === "log"}
           <div class="modes" role="group" aria-label="Log side">
             <button type="button" aria-pressed={side === "commits"} onclick={() => void setSide("commits")}>Commits</button>
-            <button type="button" aria-pressed={side === "uncommitted"} onclick={() => void setSide("uncommitted")}>Uncommitted</button>
+            <button type="button" bind:this={uncButton} aria-pressed={side === "uncommitted"} onclick={() => void setSide("uncommitted")}>Uncommitted</button>
           </div>
         {/if}
       </div>
@@ -1190,7 +1208,7 @@
       {/if}
       <div class="logbody" class:hidden={mode !== "log"}>
       {#if uncOn || uncommittedTree}
-        <div class="uncwrap" class:hidden={!uncOn}>
+        <div class="uncwrap" class:hidden={!uncOn} bind:this={uncWrap}>
           <UncommittedTree
             bind:this={uncommittedTree}
             view={uncState.view}

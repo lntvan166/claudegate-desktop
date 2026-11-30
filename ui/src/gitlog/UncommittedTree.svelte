@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { iconFor, type IconTheme } from "../lib/icons";
   import { foldersOf, STATUS_WORD } from "./changes";
   import { NAV_KEYS, navigate, type NavKey } from "./log";
@@ -71,15 +71,19 @@
     const path = rest.join("\u0001");
     if (!path) return;
     const hide = [repoRowId(repo), checkoutRowId(repo, checkout), ...foldersOf(path).map((f) => folderRowId(repo, checkout, f))];
-    if (hide.some((h) => collapsed.has(h))) {
+    // Only when the open file changes: collapsing one of its folders afterwards is the user's call.
+    untrack(() => {
+      if (!hide.some((h) => collapsed.has(h))) return;
       const next = new Set(collapsed);
       for (const h of hide) next.delete(h);
       collapsed = next;
-    }
+    });
   });
 
   const pad = (depth: number) => 12 + depth * 14;
   const fileCount = (r: RepoUncommitted) => r.checkouts.reduce((n, c) => n + c.files.length + c.moreUntracked, 0);
+  /** Every checkout of the repo failed to read: its count would be a misleading "0 files". */
+  const unreadable = (r: RepoUncommitted) => r.checkouts.length > 0 && r.checkouts.every((c) => c.error);
   const STAGE_WORD = { staged: "Staged", unstaged: "Unstaged", untracked: "Untracked", conflict: "Conflict" } as const;
   const describe = (f: UncommittedFile) =>
     isNestedRepo(f)
@@ -98,9 +102,11 @@
     rowEl(id)?.focus();
   }
 
-  /** Puts the keyboard in the tree: on the open file, else the first row. */
-  export function focus() {
-    void focusRow(activeId && ids.includes(activeId) ? activeId : (ids[0] ?? null));
+  /** Puts the keyboard in the tree: on the open file, else the first row. False when there is no row. */
+  export function focus(): boolean {
+    const id = activeId && ids.includes(activeId) ? activeId : (ids[0] ?? null);
+    void focusRow(id);
+    return id !== null;
   }
 
   const canToggle = (r: UncRow) => r.kind === "repo" || r.kind === "checkout" || r.kind === "folder";
@@ -115,6 +121,12 @@
   function activate(r: UncRow) {
     if (canToggle(r)) toggle(r.id);
     else if (r.kind === "file") onopen(r.repo, r.checkout, r.file);
+  }
+
+  /** The roving stop follows the keyboard however it got to a row (a click, Tab, a programmatic focus). */
+  function onfocusin(e: FocusEvent) {
+    const id = (e.target as HTMLElement | null)?.dataset?.id;
+    if (id && ids.includes(id)) focusId = id;
   }
 
   function onkeydown(e: KeyboardEvent) {
@@ -158,6 +170,7 @@
       </svg>
     </button>
   </div>
+  <div class="scroll">
   <!-- Not tree rows: a tree holds only items. One polite region says what went wrong with the read. -->
   <div class="notes" role="status" aria-live="polite">
     {#if error && ticked > 0}<p class="note err">Couldn't read uncommitted changes: {error}</p>{/if}
@@ -178,7 +191,7 @@
     </div>
   {:else}
     <!-- svelte-ignore a11y_interactive_supports_focus -->
-    <div class="tree" role="tree" aria-label="Uncommitted files" tabindex="-1" bind:this={treeEl} {onkeydown} class:stale={loading}>
+    <div class="tree" role="tree" aria-label="Uncommitted files" tabindex="-1" bind:this={treeEl} {onkeydown} {onfocusin} class:stale={loading}>
       {#each rows as r (r.id)}
         {#if r.kind === "repo"}
           {@const open = !collapsed.has(r.id)}
@@ -192,7 +205,7 @@
             data-id={r.id}
             tabindex={tabId === r.id ? 0 : -1}
             style:--c={colorVar(repoColor(r.repo.repo))}
-            title="{repoName(r.repo.repo)}: {n} {n === 1 ? 'file' : 'files'}"
+            title="{repoName(r.repo.repo)}: {unreadable(r.repo) ? "couldn't read" : `${n} ${n === 1 ? 'file' : 'files'}`}"
             onclick={() => {
               focusId = r.id;
               toggle(r.id);
@@ -203,7 +216,11 @@
             </svg>
             <span class="chip"><span class="dot"></span><span class="cname">{repoName(r.repo.repo)}</span></span>
             <span class="spacer"></span>
-            <span class="meta num">{n} {n === 1 ? "file" : "files"}</span>
+            {#if unreadable(r.repo)}
+              <span class="meta err">couldn't read</span>
+            {:else}
+              <span class="meta num">{n} {n === 1 ? "file" : "files"}</span>
+            {/if}
           </button>
         {:else if r.kind === "checkout"}
           {@const open = !collapsed.has(r.id)}
@@ -312,6 +329,7 @@
       {/each}
     </div>
   {/if}
+  </div>
 </section>
 
 <style>
@@ -321,14 +339,14 @@
     flex-direction: column;
     min-width: 0;
     min-height: 0;
+  }
+  /* The header sits outside the scroller, so ↻ stays in view and never covers a focused row. */
+  .scroll {
+    flex: 1 1 0;
+    min-height: 0;
     overflow: auto;
   }
   .head {
-    /* Stays in view with ↻ while a long list scrolls under it. */
-    position: sticky;
-    top: 0;
-    z-index: 1;
-    background: var(--surface);
     flex: none;
     display: flex;
     align-items: center;
@@ -506,6 +524,9 @@
     flex: none;
     font-size: var(--fs-meta);
     color: var(--faint);
+  }
+  .meta.err {
+    color: var(--error-ink);
   }
   .from {
     flex: 0 1 auto;
