@@ -16,6 +16,8 @@
     gitlogPane,
     gitlogRepos,
     gitlogRevFile,
+    gitlogUncommitted,
+    gitlogUncommittedFile,
     gitlogWorktreeFile,
     openInEditor,
     setEditor,
@@ -66,6 +68,22 @@
   import LogList from "./LogList.svelte";
   import { EMPTY_SELECTION, type Selection } from "./selection";
   import RepoPane from "./RepoPane.svelte";
+  import UncommittedTree from "./UncommittedTree.svelte";
+  import {
+    EMPTY_UNCOMMITTED,
+    UncommittedLoad,
+    entryKey,
+    isNestedRepo,
+    stillListed,
+    submoduleSides,
+    uncommittedBlameSides,
+    uncommittedSides,
+    type CheckoutUncommitted,
+    type SideRead,
+    type UncommittedFile,
+    type UncommittedState,
+    type UncommittedView,
+  } from "./uncommitted";
   import { reposForLaunch } from "../lib/launch";
   import { DEFAULT_FILTER, debounce, queryGate, HISTORY_PREFIX, isStale, sameHistory, parseFilter, rowKey, type FilterState, type HistoryReq, type RowView } from "./log";
   import {
@@ -112,6 +130,7 @@
   /** Puts the keyboard in the Repositories pane (App calls it after switching to this view). */
   export function focusStart() {
     if (mode === "compare") return comparePane?.focus();
+    if (uncOn) return uncommittedTree?.focus();
     // The commit list when there is one to read; the Repositories pane when nothing is ticked yet.
     if (logList && queryRepos.length > 0) logList.focusList();
     else void repoPane?.focusStart();
@@ -150,6 +169,25 @@
     openError = null;
     await tick();
     if (m === "compare") comparePane?.focus();
+    else if (side === "uncommitted") uncommittedTree?.focus();
+    else logList?.focusList();
+  }
+
+  /**
+   * Log's two sides: the commits, or what is not committed yet in the ticked repositories. The
+   * Commits side stays mounted (hidden) with its query, selection and diff while Uncommitted shows.
+   */
+  let side = $state<"commits" | "uncommitted">("commits");
+  const uncOn = $derived(mode === "log" && side === "uncommitted");
+  let uncommittedTree: UncommittedTree | undefined = $state();
+  async function setSide(s: "commits" | "uncommitted") {
+    if (s === side) return;
+    side = s;
+    openError = null;
+    // The first read is still on its way: the keyboard goes to the tree when it lands.
+    uncFocusWanted = s === "uncommitted" && !uncState.view;
+    await tick();
+    if (s === "uncommitted") uncommittedTree?.focus();
     else logList?.focusList();
   }
 
@@ -167,7 +205,10 @@
    */
   const COMPARE_TOP = 0.38;
   let compareShare = $state<number | null>(null);
-  const topH = $derived(sheetH > 0 ? fitTop(mode === "compare" ? (compareShare ?? COMPARE_TOP) : topShare, sheetH) : 0);
+  /** Uncommitted's own top share, like Compare's: its tree sits below the diff. Not stored. */
+  const UNCOMMITTED_TOP = 0.5;
+  let uncShare = $state<number | null>(null);
+  const topH = $derived(sheetH > 0 ? fitTop(mode === "compare" ? (compareShare ?? COMPARE_TOP) : uncOn ? (uncShare ?? UNCOMMITTED_TOP) : topShare, sheetH) : 0);
   let collapsed = $state(readCollapsed());
   let innerWidth = $state(typeof window === "undefined" ? 1200 : window.innerWidth);
   const panes = $derived(fitPanes(preferred, innerWidth, collapsed));
@@ -577,8 +618,140 @@
     if (e.key !== "Escape" || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
     e.preventDefault();
     if (mode === "compare") comparePane?.focus();
+    else if (uncOn) uncommittedTree?.focus();
     else logList?.focusList();
   }
+
+  // ---- Uncommitted: the ticked repositories' checkouts and a file's read-only diff -----------
+  // Read on switching to it, on ↻, and when the ticks change while it shows. Its own diff state,
+  // so the commit's open file is still there when Commits comes back.
+  let uncState = $state<UncommittedState>(EMPTY_UNCOMMITTED);
+  const uncLoad = new UncommittedLoad((id, list) => gitlogUncommitted(id, list), (s) => onUncommitted(s), queryGate);
+  const uncReposKey = $derived(uncOn && repos !== null && configReady ? queryRepos.join("\n") : null);
+  let lastUncKey: string | null = null;
+  $effect(() => {
+    const k = uncReposKey;
+    if (k === lastUncKey) return;
+    lastUncKey = k;
+    if (k !== null) untrack(() => void uncLoad.start(queryRepos));
+  });
+
+  let uncOpen = $state<{ repo: string; checkout: CheckoutUncommitted; file: UncommittedFile } | null>(null);
+  let uncPane = $state<DiffPane | null>(null);
+  let uncLoading = $state(false);
+  let uncError = $state<string | null>(null);
+  const uncGate = createGate();
+  let uncShownView: UncommittedView | null = null;
+
+  let uncFocusWanted = false;
+  function onUncommitted(s: UncommittedState) {
+    uncState = s;
+    if (!s.loading && uncFocusWanted) {
+      uncFocusWanted = false;
+      if (uncOn) void tick().then(() => uncommittedTree?.focus());
+    }
+    if (s.loading || !s.view || s.view === uncShownView) return;
+    uncShownView = s.view;
+    const o = uncOpen;
+    if (!o) return;
+    // The open file as the new answer lists it: its contents may have changed, so it is read again
+    // (keeping what is shown until then); gone from the list, it closes.
+    const again = stillListed(s.view, { repo: o.repo, checkout: o.checkout.path, file: o.file });
+    if (again) void showUncommittedFile(o.repo, again.c, again.f, true);
+    else clearUncommittedDiff();
+  }
+
+  function clearUncommittedDiff() {
+    uncGate.next();
+    uncOpen = null;
+    uncPane = null;
+    uncLoading = false;
+    uncError = null;
+    if (uncOn) openError = null;
+  }
+
+  /** Reads both sides of the row, at once; `quiet` keeps the shown diff until the new one lands. */
+  async function showUncommittedFile(repo: string, c: CheckoutUncommitted, f: UncommittedFile, quiet = false) {
+    const g = uncGate.next();
+    uncOpen = { repo, checkout: c, file: f };
+    if (!quiet) {
+      uncPane = null;
+      uncLoading = true;
+      openError = null;
+    }
+    uncError = null;
+    const sub = f.submodule;
+    const sides = sub ? submoduleSides(f) : uncommittedSides(f);
+    if (!sides) {
+      // A nested repository, or a submodule's working tree: nothing here to read.
+      uncLoading = false;
+      uncPane = null;
+      return;
+    }
+    const read = (s: SideRead | null): Promise<FileView> =>
+      s ? gitlogUncommittedFile(repo, c.path, s.path, s.side, sub) : Promise.resolve<FileView>({ kind: "missing" });
+    try {
+      const [before, after] = await Promise.all([read(sides.left), read(sides.right)]);
+      if (!uncGate.isCurrent(g)) return;
+      uncPane = diffPane(f.path, before, after);
+      uncLoading = false;
+    } catch (e) {
+      if (!uncGate.isCurrent(g)) return;
+      // Never left loading: a cut-short read shows no diff and no error; the next answer reads it again.
+      uncError = isStale(e) ? null : String(e);
+      if (isStale(e)) uncPane = null;
+      uncLoading = false;
+    }
+  }
+
+  const uncRow = $derived<Row | null>(
+    uncOpen
+      ? {
+          key: `unc:${entryKey(uncOpen.repo, uncOpen.checkout.path, uncOpen.file)}`,
+          path: uncOpen.file.path,
+          rel: uncOpen.file.path,
+          scope: uncOpen.repo,
+          added: 0,
+          removed: 0,
+          // "Untracked" already says it is new; a staged added file reads "New file · Staged".
+          newFile: uncOpen.file.stage !== "untracked" && !isNestedRepo(uncOpen.file) && uncOpen.file.status === "added",
+          decidedAt: null,
+          waiting: false,
+          rejectOutcome: null,
+        }
+      : null,
+  );
+  const UNC_TAG = { staged: "Staged", unstaged: "Unstaged", untracked: "Untracked", conflicted: "Conflict" } as const;
+  const SUBMODULE_NOTICE = { title: "Submodule", body: "Open the submodule as its own repository to see its changes." };
+  const uncExternal = $derived.by(() => {
+    const pane = uncPane;
+    const f = uncOpen?.file;
+    const sub = !!f?.submodule;
+    const nested = !!f && isNestedRepo(f);
+    return {
+      payload: pane?.kind === "diff" ? pane.payload : null,
+      loading: uncLoading,
+      error: uncError,
+      noStats: true,
+      banner:
+        f?.stage === "conflicted"
+          ? { tone: "warn" as const, text: "Unresolved conflict: the working tree holds git's conflict markers." }
+          : sub && pane?.kind === "diff"
+            ? { tone: "info" as const, text: `Submodule: these are the commits it points at. ${SUBMODULE_NOTICE.body}` }
+            : null,
+      notice: !f
+        ? { title: "Select a file to see its diff", body: "Click a file in Uncommitted, or press Enter on it." }
+        : nested
+          ? { title: "Nested repository", body: "This folder is a git repository of its own, not added to this one. Open it as its own repository to see its changes." }
+          : sub && !pane && !uncLoading && !uncError
+            ? SUBMODULE_NOTICE
+            : pane && pane.kind !== "diff"
+              ? paneMessage(pane)
+              : null,
+      tag: f ? { text: UNC_TAG[f.stage], tone: f.status === "deleted" || f.stage === "conflicted" ? ("deleted" as const) : ("new" as const) } : null,
+    };
+  });
+  const uncActive = $derived(uncOpen ? entryKey(uncOpen.repo, uncOpen.checkout.path, uncOpen.file) : null);
 
   // ---- Compare: a file opened from the columns ---------------------------------------------
   // Its own diff state, so the log's open file is still there when Log comes back.
@@ -710,7 +883,7 @@
         }
       : null,
   );
-  const diffRow = $derived(mode === "compare" ? compareRow : combinedOn ? combinedRow : singleRow);
+  const diffRow = $derived(uncOn ? uncRow : mode === "compare" ? compareRow : combinedOn ? combinedRow : singleRow);
   const cBanner = $derived(
     bannerWhenSettled(
       cActive ? combinedNotice(cActive.file, combinedRepos.find((r) => r.repo === cActive!.repo)?.subjects ?? {}, cLeft) : null,
@@ -762,6 +935,7 @@
 
   /** The revisions each side of the open diff is blamed at; null when no file is open. */
   function blameSides(): BlameSides | null {
+    if (uncOn) return uncOpen ? uncommittedBlameSides(uncOpen.repo, uncOpen.checkout, uncOpen.file) : null;
     if (mode === "compare") {
       const o = cmpOpen;
       if (!o) return null;
@@ -795,10 +969,25 @@
   }
 
   const blame = $derived({ on: cfg.blame, at: blameAt, toggle: (on: boolean) => void setBlame(on), cancel: () => void gitlogBlameCancel(queryGate.begin()).catch(() => {}) });
-  const external = $derived({ ...(mode === "compare" ? compareExternal : combinedOn ? combinedExternal : singleExternal), blame });
+  const external = $derived({ ...(uncOn ? uncExternal : mode === "compare" ? compareExternal : combinedOn ? combinedExternal : singleExternal), blame });
 
   /** "Open in editor": the working-tree file, never written to. It may be gone since the commit. */
   async function openInWorktree(line: number, col: number, template: string | null = null): Promise<boolean> {
+    if (uncOn) {
+      const u = uncOpen;
+      if (!u) return false;
+      openError = null;
+      try {
+        // The checkout the row was listed in, never the main one in its place.
+        const abs = await gitlogWorktreeFile(u.repo, u.file.path, undefined, u.checkout.path);
+        await openInEditor(abs, line, col, template);
+        onnotice(openedText(abs, line, template ?? config.editor));
+        return true;
+      } catch (e) {
+        openError = String(e);
+        return false;
+      }
+    }
     const r = changesFor;
     const f = activeFile;
     const c = cActive;
@@ -897,10 +1086,11 @@
   function setTop(h: number) {
     if (sheetH <= 0) return;
     if (mode === "compare") compareShare = clampTop(h, sheetH) / sheetH;
+    else if (uncOn) uncShare = clampTop(h, sheetH) / sheetH;
     else topShare = clampTop(h, sheetH) / sheetH;
   }
   function storeTop() {
-    if (mode === "compare" || topShare === null) return;
+    if (mode === "compare" || uncOn || topShare === null) return;
     void gitlogPane("top", topToStored(topShare)).then(
       (c) => (cfg = { ...cfg, panes: c.panes }),
       () => {},
@@ -909,6 +1099,10 @@
   function resetTop() {
     if (mode === "compare") {
       compareShare = COMPARE_TOP;
+      return;
+    }
+    if (uncOn) {
+      uncShare = UNCOMMITTED_TOP;
       return;
     }
     topShare = TOP_DEFAULT;
@@ -943,7 +1137,7 @@
     {onnotice}
     {launchTicks}
     onlaunchdone={() => (launchTicks = null)}
-    onslash={() => (mode === "log" ? filters?.focusSearch() : undefined)}
+    onslash={() => (mode === "log" && !uncOn ? filters?.focusSearch() : undefined)}
   />
 
   {#if !collapsed}
@@ -964,9 +1158,17 @@
   <div class="sheet" bind:clientHeight={sheetH}>
     <!-- The commit list comes first in the DOM, so Tab runs list, tree, diff; the top row is drawn above it. -->
     <div class="log">
-      <div class="modes" role="group" aria-label="Git log mode">
-        <button type="button" aria-pressed={mode === "log"} onclick={() => void setMode("log")}>Log</button>
-        <button type="button" aria-pressed={mode === "compare"} onclick={() => void setMode("compare")}>Compare</button>
+      <div class="modebar">
+        <div class="modes" role="group" aria-label="Git log mode">
+          <button type="button" aria-pressed={mode === "log"} onclick={() => void setMode("log")}>Log</button>
+          <button type="button" aria-pressed={mode === "compare"} onclick={() => void setMode("compare")}>Compare</button>
+        </div>
+        {#if mode === "log"}
+          <div class="modes" role="group" aria-label="Log side">
+            <button type="button" aria-pressed={side === "commits"} onclick={() => void setSide("commits")}>Commits</button>
+            <button type="button" aria-pressed={side === "uncommitted"} onclick={() => void setSide("uncommitted")}>Uncommitted</button>
+          </div>
+        {/if}
       </div>
       {#if mode === "compare" || comparePane}
         <div class="cmpwrap" class:hidden={mode !== "compare"}>
@@ -987,6 +1189,24 @@
         </div>
       {/if}
       <div class="logbody" class:hidden={mode !== "log"}>
+      {#if uncOn || uncommittedTree}
+        <div class="uncwrap" class:hidden={!uncOn}>
+          <UncommittedTree
+            bind:this={uncommittedTree}
+            view={uncState.view}
+            loading={uncState.loading}
+            error={uncState.error}
+            ticked={queryRepos.length}
+            {repoName}
+            {repoColor}
+            active={uncActive}
+            {theme}
+            onopen={(repo, c, f) => void showUncommittedFile(repo, c, f)}
+            onrefresh={() => void uncLoad.start(queryRepos)}
+          />
+        </div>
+      {/if}
+      <div class="commits" class:hidden={uncOn}>
       <Filters bind:this={filters} bind:filter loading={logBusy} disabled={!!history} onrefresh={() => logList?.refresh()} onexit={() => logList?.focusList()} />
       {#if history}
         <div class="history" role="group" aria-label="File History">
@@ -1016,15 +1236,16 @@
           onfocussearch={() => filters?.focusSearch()}
           onloading={(b) => (logBusy = b)}
           {onnotice}
-          hidden={mode !== "log"}
+          hidden={mode !== "log" || uncOn}
         />
       {/if}
       </div>
+      </div>
     </div>
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="top" class:solo={mode === "compare"} style:height={topH > 0 ? `${topH}px` : `${TOP_DEFAULT * 100}%`} onkeydown={leaveBottom}>
+    <div class="top" class:solo={mode === "compare" || uncOn} style:height={topH > 0 ? `${topH}px` : `${TOP_DEFAULT * 100}%`} onkeydown={leaveBottom}>
       <!-- In Compare the diff stands alone (the files are in the columns below); the tree stays mounted, hidden, so its folders are as they were when Log comes back. -->
-      <div class="chwrap" class:hidden={mode === "compare"}>
+      <div class="chwrap" class:hidden={mode === "compare" || uncOn}>
       {#if combinedOn}
         <CombinedChanges
           bind:this={combinedTree}
@@ -1060,7 +1281,7 @@
         />
       {/if}
       </div>
-      <div class="split split-changes" class:hidden={mode === "compare"}>
+      <div class="split split-changes" class:hidden={mode === "compare" || uncOn}>
         <Splitter
           label="Resize changes"
           value={panes.changes}
@@ -1077,7 +1298,7 @@
           bind:this={diffView}
           row={diffRow}
           kind="pending"
-          root={mode === "compare" ? (cmpOpen?.repo ?? "") : combinedOn ? (cActive?.repo ?? "") : (changesFor?.repo ?? "")}
+          root={uncOn ? (uncOpen?.repo ?? "") : mode === "compare" ? (cmpOpen?.repo ?? "") : combinedOn ? (cActive?.repo ?? "") : (changesFor?.repo ?? "")}
           version={0}
           {theme}
           {config}
@@ -1177,11 +1398,28 @@
   }
   .split-changes.hidden,
   .cmpwrap.hidden,
+  .uncwrap.hidden,
+  .commits.hidden,
   .logbody.hidden {
     display: none;
   }
-  .logbody {
+  .logbody,
+  .commits {
     display: contents;
+  }
+  .uncwrap {
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .modebar {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: 6px var(--pad) 0;
   }
   .cmpwrap {
     flex: 1 1 0;
@@ -1192,8 +1430,6 @@
   .modes {
     flex: none;
     display: inline-flex;
-    align-self: flex-start;
-    margin: 6px var(--pad) 0;
     border: 1px solid var(--control-border);
     border-radius: var(--radius-control);
     overflow: hidden;

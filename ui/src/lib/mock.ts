@@ -1127,6 +1127,8 @@ const gitlogMock: Pick<
   },
   gitlogUncommitted: async (queryId, repos) => {
     await new Promise((r) => setTimeout(r, 200));
+    // `?uncommitted=fail`: the first read lands, every later one fails (the last view stays shown).
+    if (new URLSearchParams(location.search).get("uncommitted") === "fail" && uncReads++ > 0) throw "git status timed out";
     return mockUncommitted(queryId, repos);
   },
   gitlogUncommittedFile: async (repo, checkout, path, side, submodule): Promise<FileView> => {
@@ -1144,7 +1146,8 @@ const gitlogMock: Pick<
   },
 };
 
-/** `?uncommitted=many`: 500 untracked files and 120 more in shop-api; `none`: nothing; `error`: an error row in legacy-billing. */
+let uncReads = 0;
+/** `?uncommitted=many`: 500 untracked files and 120 more in shop-api; `none`: nothing; `error`: an error row in legacy-billing; `fail`: see above. */
 function mockUncommitted(queryId: number, ids: string[]): UncommittedView {
   // As the backend: every id must be one of the listed repositories, checked before anything runs.
   if (ids.some((id) => !gitRepos.some((g) => g.id === id))) throw "Unknown repository; refresh the list";
@@ -1168,9 +1171,13 @@ function mockUncommitted(queryId: number, ids: string[]): UncommittedView {
               f("unstaged", "src/app.ts", "modified"),
               f("staged", "src/new.ts", "renamed", "src/old.ts"),
               f("untracked", "notes/todo.md", "added"),
+              f("unstaged", "src/legacy.ts", "deleted"),
+              f("unstaged", "assets/logo.png", "modified"),
+              { ...f("staged", "vendor/lib", "modified"), submodule: true },
+              f("untracked", "tools/scratch/", "added"),
             ],
           },
-    [WT]: { files: [f("untracked", "wt.txt", "added")] },
+    [WT]: { files: [f("untracked", "wt.txt", "added"), f("staged", "src/checkout/cart.ts", "added")] },
     [`${UMBRELLA}/umbrella-web/.worktrees/hotfix`]: { files: [f("conflicted", "src/app.ts", "modified", null, "UU")] },
   };
   if (mode === "error") byPath[BILLING] = { files: [], error: "fatal: not a git repository" };
