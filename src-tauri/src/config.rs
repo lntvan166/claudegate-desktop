@@ -1158,6 +1158,47 @@ pub fn gitlog_set_compare_mode(path: &Path, mode: &str, guard: Option<&Path>) ->
     })
 }
 
+// Switching to a newer `.deb` installed outside the app (`auto_switch`): `autoSwitch` in
+// config.json holds the version last switched to (the loop guard) and, until the new process takes
+// it, the view and project to reopen on.
+
+/// The key `autoSwitch` lives under.
+pub const AUTO_SWITCH_KEY: &str = "autoSwitch";
+
+/// The version the app last restarted to switch to (`autoSwitch.attempted`), if any.
+pub fn read_switch_attempted(path: &Path) -> Option<String> {
+    let v = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())?;
+    v.get(AUTO_SWITCH_KEY)?.get("attempted")?.as_str().map(String::from)
+}
+
+/// Records a switch about to happen: the version it goes to, and the view and project to reopen.
+/// Replaces `autoSwitch` whole; every other key is kept.
+pub fn save_switch(path: &Path, attempted: &str, view: &str, project: Option<&str>, guard: Option<&Path>) -> Result<(), String> {
+    let entry = serde_json::json!({ "attempted": attempted, "view": view, "project": project });
+    update_config(path, guard, |obj, _| {
+        obj.insert(AUTO_SWITCH_KEY.into(), entry);
+        Ok(())
+    })
+    .map(|_| ())
+}
+
+/// The view and project a switch left for this process, taken once: they are removed and only
+/// `attempted` (the loop guard) stays. `None` when there is nothing to take; nothing is written then.
+pub fn take_switch_handoff(path: &Path, guard: Option<&Path>) -> Result<Option<(String, Option<String>)>, String> {
+    let mut out = None;
+    update_config_if(path, guard, |obj, _| {
+        let Some(entry) = obj.get_mut(AUTO_SWITCH_KEY).and_then(|e| e.as_object_mut()) else { return Ok(false) };
+        let view = entry.remove("view");
+        let project = entry.remove("project");
+        let Some(view) = view else { return Ok(project.is_some()) };
+        if let Some(v) = view.as_str() {
+            out = Some((v.to_string(), project.and_then(|p| p.as_str().map(String::from))));
+        }
+        Ok(true)
+    })?;
+    Ok(out)
+}
+
 /// The Tauri side of the writers above: the real config path, guarded by the ClaudeGate home.
 fn gitlog_write<T: Send + 'static>(f: impl FnOnce(&Path, Option<&Path>) -> T + Send + 'static) -> impl std::future::Future<Output = Result<T, String>> {
     crate::commands::blocking(move || {
@@ -1334,5 +1375,34 @@ mod tests {
         assert_eq!(v, serde_json::json!({ "editor": "zed {path}:{line}:{col}", "readOnly": false }));
         let c = Config { editor: VSCODE.into(), custom_editor: Some("x".into()), ..Config::default() };
         assert_eq!(serde_json::to_value(c).unwrap()["customEditor"], "x");
+    }
+
+    #[test]
+    fn a_switch_hands_over_once_and_keeps_its_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.json");
+        std::fs::write(&p, r#"{ "editor": "code -g {path}:{line}:{col}", "readOnly": true }"#).unwrap();
+        assert_eq!(read_switch_attempted(&p), None);
+        assert_eq!(take_switch_handoff(&p, None).unwrap(), None);
+        save_switch(&p, "0.7.0", "gitlog", Some("/w/a"), None).unwrap();
+        assert_eq!(read_switch_attempted(&p).as_deref(), Some("0.7.0"));
+        assert_eq!(take_switch_handoff(&p, None).unwrap(), Some(("gitlog".into(), Some("/w/a".into()))));
+        // Taken once; the guard stays, and so does everything else in the file.
+        assert_eq!(take_switch_handoff(&p, None).unwrap(), None);
+        assert_eq!(read_switch_attempted(&p).as_deref(), Some("0.7.0"));
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(v["readOnly"], true);
+        assert_eq!(v["editor"], VSCODE);
+        // No project selected.
+        save_switch(&p, "0.7.1", "review", None, None).unwrap();
+        assert_eq!(take_switch_handoff(&p, None).unwrap(), Some(("review".into(), None)));
+    }
+
+    #[test]
+    fn a_switch_is_never_written_under_the_claudegate_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.json");
+        assert!(save_switch(&p, "0.7.0", "review", None, Some(dir.path())).is_err());
+        assert!(!p.exists());
     }
 }

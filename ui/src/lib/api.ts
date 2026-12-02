@@ -13,6 +13,7 @@ import type { EditorConfig } from "./editors";
 import type { SettingKey, SettingsView } from "./settings";
 import type { UpdateProgress, UpdateView } from "./update";
 import { PROGRESS_EVENT } from "./update";
+import type { Handoff, SwitchView } from "./autoSwitch";
 import type { AuditView } from "./audit";
 import { AUDIT_EVENT } from "./audit";
 import type { GitLogConfig, RepoView } from "../gitlog/repos";
@@ -200,6 +201,17 @@ export interface Api {
   installUpdate(): Promise<void>;
   /** Where a .deb install has got to (downloading, waiting for the password, installing). */
   onUpdateProgress(handler: (p: UpdateProgress) => void): Promise<() => void>;
+  /**
+   * A newer .deb installed outside the app: the version to switch to, or null. Throttled by the
+   * backend to one look every 10 s; a .deb install only. Read only.
+   */
+  switchCheck(): Promise<string | null>;
+  /** Checks again, records the switch and the view and project to reopen on (config.json), restarts. */
+  switchNow(view: SwitchView, project: string | null): Promise<void>;
+  /** The view and project a switch left for this process, once; null on a normal start. */
+  switchHandoff(): Promise<Handoff | null>;
+  /** The window gained focus. */
+  onWindowFocus(handler: () => void): Promise<() => void>;
 
   // The Git log view (src-tauri/src/gitlog.rs, config.rs). Every config writer below adds ids,
   // removes ids or sets one key under the config lock, and answers with `gitLog` as it now stands.
@@ -327,6 +339,15 @@ const tauriApi: Api = {
   checkUpdate: () => invoke<UpdateView | null>("check_update"),
   installUpdate: () => invoke<void>("install_update"),
   onUpdateProgress: (handler) => listen<UpdateProgress>(PROGRESS_EVENT, (e) => handler(e.payload)),
+  switchCheck: () => invoke<string | null>("switch_check"),
+  switchNow: (view, project) => invoke<void>("switch_now", { view, project }),
+  switchHandoff: () => invoke<Handoff | null>("switch_handoff"),
+  onWindowFocus: async (handler) => {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    return getCurrentWindow().onFocusChanged((e) => {
+      if (e.payload) handler();
+    });
+  },
   gitlogRepos: (refresh) => invoke<RepoView[]>("gitlog_repos", { refresh }),
   gitlogConfig: () => invoke<GitLogConfig>("gitlog_config"),
   gitlogTick: (ids) => invoke<GitLogConfig>("gitlog_tick", { ids }),
@@ -424,6 +445,10 @@ export const updateCaptureHook = async () => (await api()).updateCaptureHook();
 export const checkUpdate = async () => (await api()).checkUpdate();
 export const installUpdate = async () => (await api()).installUpdate();
 export const onUpdateProgress = async (handler: (p: UpdateProgress) => void) => (await api()).onUpdateProgress(handler);
+export const switchCheck = async () => (await api()).switchCheck();
+export const switchNow = async (view: SwitchView, project: string | null) => (await api()).switchNow(view, project);
+export const switchHandoff = async () => (await api()).switchHandoff();
+export const onWindowFocus = async (handler: () => void) => (await api()).onWindowFocus(handler);
 export const getAudit = async (root: string) => (await api()).getAudit(root);
 export const dismissAudit = async (paths: string[]) => (await api()).dismissAudit(paths);
 export const onAuditChanged = async (handler: (p: ChangedPayload) => void) => (await api()).onAuditChanged(handler);

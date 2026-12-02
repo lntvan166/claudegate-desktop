@@ -81,7 +81,7 @@ fn this_install_self_updates() -> bool {
 }
 
 /// The running binary is the `.deb`'s (see `deb_update::is_deb_install`).
-fn this_install_is_deb() -> bool {
+pub(crate) fn this_install_is_deb() -> bool {
     // The path Tauri cached and canonicalised at startup, the one `restart` relaunches.
     let exe = tauri::utils::platform::current_exe().ok();
     let list = deb_update::DPKG_LISTS.iter().find_map(|p| std::fs::read_to_string(p).ok());
@@ -105,7 +105,7 @@ pub async fn check_update(app: AppHandle) -> Result<Option<UpdateView>, String> 
     Ok(update.map(|u| view(&u.version, &u.current_version, u.body.clone(), this_install_kind())))
 }
 
-static INSTALLING: AtomicBool = AtomicBool::new(false);
+pub(crate) static INSTALLING: AtomicBool = AtomicBool::new(false);
 
 /// Download, verify the signature, install, and restart. Refused where the app cannot install.
 #[tauri::command]

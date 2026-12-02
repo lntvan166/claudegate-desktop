@@ -102,3 +102,5 @@ The app checks the latest release 5 seconds after it starts and then every six h
 - **Any other Linux copy** (a binary copied by hand, another distro, not amd64): it shows the command to copy.
 
 A failed check (offline) shows nothing. Updating writes no ClaudeGate state.
+
+**A newer `.deb` installed outside the app** (with apt, the copied command or by hand) is picked up by a running window: when the window gains focus (at most once every 10 seconds) it notices that `/usr/bin/claudegate-desktop` was replaced, asks `dpkg-query` for the installed version and, only if that is newer than the running one, waits until you are idle (no confirmation, menu or popover open, no setup, update or decision in progress, no key pressed for 3 seconds). It then shows "Switching to <version>…" for 5 seconds and restarts on the same view and project; "Not now" leaves it until the window next gains focus. It switches to a given version only once, so a restart that comes back on the old version does not restart again. The hand-off is kept in the app's own `config.json` (`autoSwitch`). AppImage and macOS copies, and any copy dpkg does not own, never do this.

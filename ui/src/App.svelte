@@ -46,6 +46,10 @@
     removeFromWorkspace,
     setReadOnly,
     usingMock,
+    onWindowFocus,
+    switchCheck,
+    switchHandoff,
+    switchNow,
     type DiffKind,
     type EditorConfig,
     type ProjectSummary,
@@ -74,6 +78,7 @@
   import { actionFor, decisionFor, diffKeyFor, DIFF_HIDDEN_REFUSAL, isUndoKey, isTypingTarget, isViewKey, nextIndex, READ_ONLY_REFUSAL, refKeyFor, viewKeyLabel, WAITING_REFUSAL } from "./lib/keys";
   import { writeClipboard } from "./lib/clipboard";
   import { firstShown, needsFocusMove, overlayShown, OVERLAY_SELECTOR } from "./lib/viewSwitch";
+  import { IDLE_RETRY_MS, NOTICE_MS, isIdle, noticeText, readHandoff } from "./lib/autoSwitch";
   import { clipboardText, formatRef, pasteHint, refRange, type LineRange } from "./lib/ref";
   import type { RowRef } from "./lib/rows";
   import { basename, groupsFor, restoreSelection, rowsOf, sameRow, scopeKind, scopeLabel, selectionAfterList, sortProjects, type Row } from "./lib/rows";
@@ -162,6 +167,67 @@
   }
   /** A menu or confirmation on screen (the hidden view's never count). */
   const overlayUp = () => overlayShown(document.querySelectorAll<HTMLElement>(OVERLAY_SELECTOR));
+
+  // Switching to a newer .deb installed outside the app (lib/autoSwitch.ts, src-tauri auto_switch.rs).
+  /** The version shown in the "Switching to …" notice, while it counts down. */
+  let switchTo = $state<string | null>(null);
+  /** A version the backend offered, waiting for the user to go idle. */
+  let switchWanted: string | null = null;
+  let switchTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastKeyAt: number | null = null;
+  let updateBusy = false;
+  const noteKey = () => (lastKeyAt = Date.now());
+  const userIdle = () =>
+    isIdle({
+      overlayOpen: overlayUp() || settingsOpen || !!launchAsk || !!protectAsk || !!rowMenu,
+      setupBusy: captureBusy,
+      updateBusy,
+      decideBusy: busy,
+      lastKeyAt,
+      now: Date.now(),
+    });
+  /** Shows the notice once the user is idle (asking again every second while focused), then restarts. */
+  function trySwitch() {
+    clearTimeout(switchTimer);
+    if (!switchWanted || switchTo) return;
+    if (!userIdle()) {
+      if (document.hasFocus()) switchTimer = setTimeout(trySwitch, IDLE_RETRY_MS);
+      return;
+    }
+    switchTo = switchWanted;
+    switchTimer = setTimeout(() => void finishSwitch(), NOTICE_MS);
+  }
+  async function finishSwitch() {
+    // Busy again during the notice (a key, a menu): put it away and wait for idle once more.
+    if (!userIdle()) {
+      switchTo = null;
+      trySwitch();
+      return;
+    }
+    try {
+      await switchNow(appView, selected); // restarts on success
+    } catch {
+      // Nothing newer after all, or an update started: drop it until the next focus.
+      switchTo = null;
+      switchWanted = null;
+    }
+  }
+  /** "Not now": nothing until the window gains focus again. */
+  function deferSwitch() {
+    clearTimeout(switchTimer);
+    switchTo = null;
+    switchWanted = null;
+  }
+  async function onFocusGained() {
+    if (switchTo) return;
+    try {
+      const v = await switchCheck();
+      if (v) switchWanted = v;
+    } catch {
+      return;
+    }
+    trySwitch();
+  }
 
   let projects = $state<ProjectSummary[]>([]);
   let loadingList = $state(true);
@@ -1316,13 +1382,28 @@
     mq.addEventListener("change", sync);
 
     // The config first: it says which projects are on the rail, so the first pick is one of them.
+    // After a switch to a newer version: reopen on the project and view the old window had.
+    let handoff: ReturnType<typeof readHandoff> = null;
     const listLoaded = getConfig()
       .then(
         (c) => (config = c),
         () => {},
       )
-      .then(() => loadProjects());
+      .then(() => switchHandoff().then((h) => (handoff = readHandoff(h)), () => {}))
+      .then(() => {
+        if (handoff?.project) {
+          try {
+            localStorage.setItem(STORE_KEY, handoff.project);
+          } catch {}
+        }
+        return loadProjects();
+      })
+      .then(() => {
+        if (handoff?.view === "gitlog") setView("gitlog");
+      });
     window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", noteKey, true);
+    const offFocus = onWindowFocus(() => void onFocusGained());
     const off = onChanged(({ roots }) => {
       // A takeover, a config change or the selected project's own change can alter what Settings shows.
       if (settingsReloadOnChange(roots, selected)) void loadSettings(selected);
@@ -1352,6 +1433,9 @@
       document.removeEventListener("scroll", pinScroll, true);
       window.removeEventListener("scroll", pinWindow);
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", noteKey, true);
+      void offFocus.then((f) => f());
+      clearTimeout(switchTimer);
       rechecks.clear();
       void off.then((f) => f());
       void offAudit.then((f) => f());
@@ -1407,6 +1491,13 @@
   {/if}
 </div>
 
+{#if switchTo}
+  <div class="launch-ask switch-notice" role="status" aria-live="polite">
+    <p>{noticeText(switchTo)}</p>
+    <button class="protect-btn" onclick={deferSwitch}>Not now</button>
+  </div>
+{/if}
+
 {#if launchAsk}
   <div class="launch-ask" role="alertdialog" aria-label={launchAsk.known ? "Not in your workspace" : "Not a ClaudeGate project"}>
     {#if launchAsk.known}
@@ -1434,7 +1525,7 @@
     </div>
     <div class="status">
       {#if usingMock}<span class="hint">Fixture data</span>{/if}
-      <UpdateChip />
+      <UpdateChip onbusy={(b) => (updateBusy = b)} />
       <CaptureChip
         bind:this={captureChip}
         {readOnly}

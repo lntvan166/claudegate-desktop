@@ -1452,6 +1452,18 @@ export const mockApi: Api = {
     progressHandlers.add(handler);
     return () => void progressHandlers.delete(handler);
   },
+  // `?switch=<ver>`: a newer .deb was installed outside the app; every focus offers it (no throttle
+  // here). The real switch restarts; the preview marks it in the URL hash and stays.
+  switchCheck: () => delay(new URLSearchParams(location.search).get("switch")),
+  switchNow: async (view, project) => {
+    console.info("mock switch_now", view, project);
+    document.documentElement.dataset.switched = view;
+  },
+  switchHandoff: () => delay(null),
+  onWindowFocus: async (handler) => {
+    window.addEventListener("focus", handler);
+    return () => window.removeEventListener("focus", handler);
+  },
 };
 
 /**

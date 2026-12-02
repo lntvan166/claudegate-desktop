@@ -1,3 +1,4 @@
+pub mod auto_switch;
 pub mod capture;
 pub mod commands;
 pub mod config;
@@ -33,6 +34,8 @@ pub fn run() {
         .manage(gitlog::GitLogState::default())
         .setup(|app| {
             launch::remember(app.handle(), &std::env::args().collect::<Vec<_>>());
+            // The starting binary as it is now, so a newer .deb installed later can be noticed.
+            auto_switch::remember_start();
             let known = app.state::<watch::KnownMap>().inner().clone();
             // Re-add any of the app's projects the extension dropped while we were not running.
             commands::ensure_roots_with(&claudegate_core::paths::claudegate_home(), &config::config_path());
@@ -125,7 +128,10 @@ pub fn run() {
             gitlog::gitlog_open_remote,
             tray::set_pending_count,
             update::check_update,
-            update::install_update
+            update::install_update,
+            auto_switch::switch_check,
+            auto_switch::switch_now,
+            auto_switch::switch_handoff
         ])
         .run(tauri::generate_context!())
         .expect("error while running ClaudeGate Desktop");

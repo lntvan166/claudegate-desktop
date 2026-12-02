@@ -14,6 +14,9 @@
     type UpdateView,
   } from "../lib/update";
 
+  /** Told whether an install is in flight (the auto-switch waits for it). */
+  let { onbusy }: { onbusy?: (busy: boolean) => void } = $props();
+
   // Nothing shows until a newer release exists; a failed check (offline) stays silent.
   let update: UpdateView | null = $state(null);
   let open = $state(false);
@@ -24,6 +27,7 @@
   let note: string | null = $state(null);
   /** Where a .deb install has got to, from the backend's progress events. */
   let stage: UpdateStage | null = $state(null);
+  $effect(() => onbusy?.(busy));
   /** A .deb install shows its terminal command only on request. */
   let showCommand = $state(false);
   /** The command is shown: always for a copy that can't update itself, on request for a .deb. */
