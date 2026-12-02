@@ -13,21 +13,38 @@ export const IDLE_RETRY_MS = 1_000;
 /** Mouse moves are recorded at most this often. */
 export const MOVE_EVERY_MS = 250;
 
+/** An Undo or Retry on offer holds the switch back for at most this long after the decision. */
+export const UNDO_HOLD_MS = 2 * 60 * 1000;
+
+/** One rule of `IDLE_OVERLAY_SELECTOR`: attribute name to required value, or `true` for "present". */
+type OverlayRule = Record<string, string | true>;
+
 /**
  * Anything open on screen that the user may be in the middle of: menus, confirmations, dialogs,
- * dropdown lists, and a popup trigger or combobox that is expanded. Wider than
- * `viewSwitch.OVERLAY_SELECTOR`, for this test only. A bare `[aria-expanded="true"]` would also
- * match every open folder in the file tree and the rail's toggle, so nobody would ever be idle.
+ * and a popup trigger or combobox that is expanded (which is how every dropdown list here opens).
+ * Wider than `viewSwitch.OVERLAY_SELECTOR`, for this test only. Never a bare `[role="listbox"]`
+ * (the Git log's commit and repository lists are always-visible listboxes) nor a bare
+ * `[aria-expanded="true"]` (every open folder in the file tree): either would mean never idle.
  */
-export const IDLE_OVERLAY_SELECTOR = [
-  '[role="menu"]',
-  "[data-confirm]",
-  '[role="dialog"]',
-  '[role="alertdialog"]',
-  '[role="listbox"]',
-  '[aria-haspopup][aria-expanded="true"]',
-  '[role="combobox"][aria-expanded="true"]',
-].join(", ");
+export const IDLE_OVERLAY_RULES: OverlayRule[] = [
+  { role: "menu" },
+  { "data-confirm": true },
+  { role: "dialog" },
+  { role: "alertdialog" },
+  { "aria-haspopup": true, "aria-expanded": "true" },
+  { role: "combobox", "aria-expanded": "true" },
+];
+
+export const IDLE_OVERLAY_SELECTOR = IDLE_OVERLAY_RULES.map((r) =>
+  Object.entries(r)
+    .map(([k, v]) => (v === true ? `[${k}]` : `[${k}="${v}"]`))
+    .join(""),
+).join(", ");
+
+/** Whether an element with these attributes matches `IDLE_OVERLAY_SELECTOR` (the same rules). */
+export function blocksIdle(attrs: Record<string, string>): boolean {
+  return IDLE_OVERLAY_RULES.some((r) => Object.entries(r).every(([k, v]) => k in attrs && (v === true || attrs[k] === v)));
+}
 
 /** The view the switch reopens on. */
 export type SwitchView = "review" | "gitlog";
@@ -49,7 +66,7 @@ export type IdleState = {
   updateBusy: boolean;
   /** A decision (accept, reject, revert, reapply) is in flight. */
   decideBusy: boolean;
-  /** The result bar offers Undo or Retry. */
+  /** The result bar offers Undo or Retry (holds the switch for `UNDO_HOLD_MS` after the decision). */
   undoPending: boolean;
   /** When the last decision finished (ms), or null for none yet. */
   lastDecisionAt: number | null;
@@ -61,26 +78,43 @@ export type IdleState = {
 const quiet = (at: number | null, now: number, ms: number) => at === null || now - at >= ms;
 
 /**
- * The user is idle: nothing open, no text field or selection held, nothing in flight, no Undo on
- * offer or recent decision, and no input in the last `ACTIVITY_QUIET_MS`.
+ * The user is idle: nothing open, no text field or selection held, nothing in flight, no decision
+ * in the last `DECISION_QUIET_MS` (nor an Undo or Retry still offered within `UNDO_HOLD_MS` of it),
+ * and no input in the last `ACTIVITY_QUIET_MS`. An Undo older than that no longer holds the switch
+ * back: it is rarely used, and the bar can stay up indefinitely.
  */
 export function isIdle(s: IdleState): boolean {
   if (s.overlayOpen || s.helpOpen || s.textFocus || s.selection) return false;
-  if (s.setupBusy || s.updateBusy || s.decideBusy || s.undoPending) return false;
+  if (s.setupBusy || s.updateBusy || s.decideBusy) return false;
+  if (s.undoPending && !quiet(s.lastDecisionAt, s.now, UNDO_HOLD_MS)) return false;
   return quiet(s.lastDecisionAt, s.now, DECISION_QUIET_MS) && quiet(s.lastActivityAt, s.now, ACTIVITY_QUIET_MS);
 }
 
 /** What `isTextEntry` needs of the focused element. */
-export type FocusedEl = { tagName: string; isContentEditable?: boolean; inMonaco?: boolean };
+export type FocusedEl = {
+  tagName: string;
+  /** An input's `type` ("text", "checkbox", …). */
+  type?: string;
+  isContentEditable?: boolean;
+  inMonaco?: boolean;
+  /** The field holds text (an input's or textarea's value, a contenteditable's content). */
+  hasText?: boolean;
+};
+
+/** Input types that take no typing: a focused checkbox or button is not text entry. */
+const NOT_TYPED = new Set(["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"]);
 
 /**
- * Focus sits in a field the user types into: an input, a textarea or something contenteditable.
- * Monaco's own hidden input (the diff's keyboard target) does not count; keys there count anyway.
+ * Focus sits in a field holding something the user typed: an input, a textarea or something
+ * contenteditable, with text in it. An empty field only has the caret (the Git log puts it in its
+ * repository filter on open) and keys there count anyway. Monaco's own hidden input (the diff's
+ * keyboard target) never counts.
  */
 export function isTextEntry(el: FocusedEl | null | undefined): boolean {
-  if (!el || el.inMonaco) return false;
+  if (!el || el.inMonaco || !el.hasText) return false;
   const tag = el.tagName.toUpperCase();
-  return tag === "INPUT" || tag === "TEXTAREA" || !!el.isContentEditable;
+  if (tag === "INPUT") return !NOT_TYPED.has((el.type ?? "text").toLowerCase());
+  return tag === "TEXTAREA" || !!el.isContentEditable;
 }
 
 /** Input since the notice went up: the switch must not go ahead. */

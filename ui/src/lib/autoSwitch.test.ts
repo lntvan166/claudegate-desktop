@@ -5,7 +5,9 @@ import {
   IDLE_OVERLAY_SELECTOR,
   MOVE_EVERY_MS,
   NOTICE_MS,
+  UNDO_HOLD_MS,
   activityDuringNotice,
+  blocksIdle,
   failedText,
   isIdle,
   isTextEntry,
@@ -37,13 +39,34 @@ describe("auto switch: idle", () => {
   });
   it("is not idle while a menu, confirm, dialog, list or expanded control is open", () => {
     expect(isIdle(s({ overlayOpen: true }))).toBe(false);
-    const parts = IDLE_OVERLAY_SELECTOR.split(", ");
-    for (const sel of ['[role="menu"]', "[data-confirm]", '[role="dialog"]', '[role="alertdialog"]', '[role="listbox"]'])
-      expect(parts).toContain(sel);
-    // Expanded popups and comboboxes, not every expanded tree folder or pane toggle.
-    expect(parts).toContain('[aria-haspopup][aria-expanded="true"]');
-    expect(parts).toContain('[role="combobox"][aria-expanded="true"]');
-    expect(parts).not.toContain('[aria-expanded="true"]');
+    expect(IDLE_OVERLAY_SELECTOR).toBe(
+      '[role="menu"], [data-confirm], [role="dialog"], [role="alertdialog"], [aria-haspopup][aria-expanded="true"], [role="combobox"][aria-expanded="true"]',
+    );
+    expect(blocksIdle({ role: "menu" })).toBe(true);
+    expect(blocksIdle({ "data-confirm": "" })).toBe(true);
+    expect(blocksIdle({ role: "dialog", "aria-label": "Profiles" })).toBe(true);
+    expect(blocksIdle({ role: "alertdialog" })).toBe(true);
+    // An open dropdown is caught by its trigger: a popup button or a combobox, expanded.
+    expect(blocksIdle({ "aria-haspopup": "listbox", "aria-expanded": "true" })).toBe(true);
+    expect(blocksIdle({ role: "combobox", "aria-expanded": "true" })).toBe(true);
+    expect(blocksIdle({ "aria-haspopup": "dialog", "aria-expanded": "false" })).toBe(false);
+  });
+  it("is idle in the Git log with nothing open", () => {
+    // What is always on screen there: the commit list and the repository list (listboxes), their
+    // rows, an expanded section toggle and the closed Profiles trigger. None of it blocks.
+    const gitlog: Record<string, string>[] = [
+      { role: "listbox", "data-loglist": "" },
+      { role: "listbox", "aria-label": "Repositories" },
+      { role: "option", "aria-selected": "true" },
+      { "aria-expanded": "true" },
+      { "aria-haspopup": "dialog", "aria-expanded": "false" },
+    ];
+    expect(gitlog.some(blocksIdle)).toBe(false);
+    expect(isIdle(s({ overlayOpen: gitlog.some(blocksIdle) }))).toBe(true);
+  });
+  it("is idle in the review with folders open", () => {
+    expect(blocksIdle({ role: "treeitem", "aria-expanded": "true" })).toBe(false);
+    expect(blocksIdle({ role: "tree" })).toBe(false);
   });
   it("is not idle while the shortcuts sheet is open", () => {
     expect(isIdle(s({ helpOpen: true }))).toBe(false);
@@ -59,11 +82,19 @@ describe("auto switch: idle", () => {
     expect(isIdle(s({ updateBusy: true }))).toBe(false);
     expect(isIdle(s({ decideBusy: true }))).toBe(false);
   });
-  it("is not idle while Undo or Retry is on offer, or within 30 s of a decision", () => {
-    expect(isIdle(s({ undoPending: true }))).toBe(false);
+  it("is not idle within 30 s of a decision", () => {
     expect(DECISION_QUIET_MS).toBe(30_000);
     expect(isIdle(s({ lastDecisionAt: NOW - 29_999 }))).toBe(false);
     expect(isIdle(s({ lastDecisionAt: NOW - 30_000 }))).toBe(true);
+  });
+  it("holds back for an Undo or Retry only up to two minutes after the decision", () => {
+    expect(UNDO_HOLD_MS).toBe(120_000);
+    expect(isIdle(s({ undoPending: true, lastDecisionAt: NOW - 60_000 }))).toBe(false);
+    expect(isIdle(s({ undoPending: true, lastDecisionAt: NOW - UNDO_HOLD_MS + 1 }))).toBe(false);
+    expect(isIdle(s({ undoPending: true, lastDecisionAt: NOW - UNDO_HOLD_MS }))).toBe(true);
+    expect(isIdle(s({ undoPending: true, lastDecisionAt: NOW - 10 * 60_000 }))).toBe(true);
+    // No decision seen by this window (nothing to time it from): it does not hold the switch.
+    expect(isIdle(s({ undoPending: true, lastDecisionAt: null }))).toBe(true);
   });
   it("waits three quiet seconds after the last key, click, wheel or mouse move", () => {
     expect(ACTIVITY_QUIET_MS).toBe(3_000);
@@ -74,16 +105,22 @@ describe("auto switch: idle", () => {
 });
 
 describe("auto switch: text fields", () => {
-  it("counts inputs, textareas and contenteditable", () => {
-    expect(isTextEntry({ tagName: "INPUT" })).toBe(true);
-    expect(isTextEntry({ tagName: "textarea" })).toBe(true);
-    expect(isTextEntry({ tagName: "DIV", isContentEditable: true })).toBe(true);
+  it("counts inputs, textareas and contenteditable holding text", () => {
+    expect(isTextEntry({ tagName: "INPUT", hasText: true })).toBe(true);
+    expect(isTextEntry({ tagName: "INPUT", type: "search", hasText: true })).toBe(true);
+    expect(isTextEntry({ tagName: "textarea", hasText: true })).toBe(true);
+    expect(isTextEntry({ tagName: "DIV", isContentEditable: true, hasText: true })).toBe(true);
   });
-  it("does not count Monaco's hidden input, buttons or nothing", () => {
-    expect(isTextEntry({ tagName: "TEXTAREA", inMonaco: true })).toBe(false);
-    expect(isTextEntry({ tagName: "DIV", isContentEditable: true, inMonaco: true })).toBe(false);
-    expect(isTextEntry({ tagName: "BUTTON" })).toBe(false);
-    expect(isTextEntry({ tagName: "BODY" })).toBe(false);
+  it("does not count an empty field: the Git log puts the caret in its filter on open", () => {
+    expect(isTextEntry({ tagName: "INPUT", type: "text", hasText: false })).toBe(false);
+    expect(isTextEntry({ tagName: "TEXTAREA" })).toBe(false);
+  });
+  it("does not count Monaco's hidden input, checkboxes, buttons or nothing", () => {
+    expect(isTextEntry({ tagName: "TEXTAREA", inMonaco: true, hasText: true })).toBe(false);
+    expect(isTextEntry({ tagName: "DIV", isContentEditable: true, inMonaco: true, hasText: true })).toBe(false);
+    expect(isTextEntry({ tagName: "INPUT", type: "checkbox", hasText: true })).toBe(false);
+    expect(isTextEntry({ tagName: "BUTTON", hasText: true })).toBe(false);
+    expect(isTextEntry({ tagName: "BODY", hasText: true })).toBe(false);
     expect(isTextEntry(null)).toBe(false);
   });
 });

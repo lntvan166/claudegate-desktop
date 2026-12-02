@@ -216,7 +216,14 @@
   function focusInText(): boolean {
     const a = document.activeElement as HTMLElement | null;
     if (!a || a === document.body) return false;
-    return isTextEntry({ tagName: a.tagName, isContentEditable: a.isContentEditable, inMonaco: !!a.closest(".monaco-editor") });
+    const value = a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement ? a.value : a.isContentEditable ? (a.textContent ?? "") : "";
+    return isTextEntry({
+      tagName: a.tagName,
+      type: a instanceof HTMLInputElement ? a.type : undefined,
+      isContentEditable: a.isContentEditable,
+      inMonaco: !!a.closest(".monaco-editor"),
+      hasText: value.trim() !== "",
+    });
   }
   function textSelected(): boolean {
     if (diffView?.hasSelection()) return true;
