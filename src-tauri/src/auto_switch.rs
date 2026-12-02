@@ -82,6 +82,32 @@ pub fn valid_view(view: &str) -> Result<&str, String> {
     }
 }
 
+/// `dpkg-query -W -f='${db:Status-Abbrev}\t${Version}'` printed `out`: the version, only when the
+/// package is fully installed (`ii`). Half-installed, unpacked or removed states give nothing.
+pub fn installed_from_dpkg(out: &str) -> Option<String> {
+    let (status, version) = out.split_once('\t')?;
+    (status.trim() == "ii").then(|| version.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// The loop guard `attempted` still guards something: it is newer than the running version. Once
+/// the app runs that version (or a later one) it is dropped.
+pub fn keep_attempted(attempted: &str, running: &str) -> bool {
+    is_newer(attempted, running)
+}
+
+/// A hand-off older than this is ignored: it belongs to a restart that happened long ago.
+pub const HANDOFF_MAX_AGE_MS: i64 = 2 * 60 * 1000;
+
+/// The hand-off was written within `HANDOFF_MAX_AGE_MS` (allowing the clock 5 s of slack the other
+/// way). One without a time is ignored.
+pub fn handoff_fresh(at_ms: Option<i64>, now_ms: i64) -> bool {
+    at_ms.is_some_and(|at| at <= now_ms + 5_000 && now_ms.saturating_sub(at) <= HANDOFF_MAX_AGE_MS)
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
 /// The longest project path kept for the hand-off (a path, not a payload).
 pub const MAX_PROJECT_LEN: usize = 4096;
 
@@ -117,7 +143,7 @@ fn running_version(app: &AppHandle) -> String {
 fn installed_version() -> Option<String> {
     let canon = |p: &Path| std::fs::canonicalize(p).ok();
     let tool = deb_update::pick_root_tool("dpkg-query", &canon, &deb_update::root_tool)?;
-    deb_update::dpkg_version(&tool).ok().map(|v| v.trim().to_string())
+    installed_from_dpkg(&deb_update::dpkg_status_version(&tool).ok()?)
 }
 
 #[cfg(not(unix))]
@@ -155,13 +181,24 @@ pub async fn switch_check(app: AppHandle) -> Result<Option<String>, String> {
 }
 
 /// Checks again (the version always comes from dpkg, never from the webview), records the switch
-/// and restarts into the installed binary.
+/// and restarts into the installed binary. Holds the update's install flag throughout, so an
+/// "Install and restart" cannot start alongside it; every failure releases it.
 #[tauri::command]
 pub async fn switch_now(app: AppHandle, view: String, project: Option<String>) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
     let view = valid_view(&view)?.to_string();
-    if crate::update::INSTALLING.load(std::sync::atomic::Ordering::SeqCst) {
+    if crate::update::INSTALLING.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
         return Err("An update is being installed.".into());
     }
+    let result = prepare_switch(&app, view, project).await;
+    if let Err(e) = result {
+        crate::update::INSTALLING.store(false, Ordering::SeqCst);
+        return Err(e);
+    }
+    app.restart()
+}
+
+async fn prepare_switch(app: &AppHandle, view: String, project: Option<String>) -> Result<(), String> {
     let app2 = app.clone();
     let version = crate::commands::blocking(move || pending_switch(&app2))
         .await?
@@ -169,10 +206,9 @@ pub async fn switch_now(app: AppHandle, view: String, project: Option<String>) -
     let project = handoff_project(project.as_deref()).map(String::from);
     crate::commands::blocking(move || {
         let home = claudegate_core::paths::claudegate_home();
-        crate::config::save_switch(&crate::config::config_path(), &version, &view, project.as_deref(), Some(&home))
+        crate::config::save_switch(&crate::config::config_path(), &version, &view, project.as_deref(), now_ms(), Some(&home))
     })
-    .await??;
-    app.restart()
+    .await?
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -181,15 +217,18 @@ pub struct Handoff {
     pub project: Option<String>,
 }
 
-/// The view and project a switch left for this process, once. `None` on a normal start.
+/// The view and project a switch left for this process, once, if it is fresh (`handoff_fresh`).
+/// `None` on a normal start. Also drops a loop guard the running version has reached.
 #[tauri::command]
-pub async fn switch_handoff() -> Result<Option<Handoff>, String> {
-    crate::commands::blocking(|| {
+pub async fn switch_handoff(app: AppHandle) -> Result<Option<Handoff>, String> {
+    let running = running_version(&app);
+    crate::commands::blocking(move || {
         let home = claudegate_core::paths::claudegate_home();
-        let taken = crate::config::take_switch_handoff(&crate::config::config_path(), Some(&home))?;
-        Ok(taken.and_then(|(view, project)| {
-            let view = valid_view(&view).ok()?.to_string();
-            Some(Handoff { view, project: handoff_project(project.as_deref()).map(String::from) })
+        let keep = |a: &str| keep_attempted(a, &running);
+        let taken = crate::config::take_switch_handoff(&crate::config::config_path(), &keep, Some(&home))?;
+        Ok(taken.filter(|h| handoff_fresh(h.at_ms, now_ms())).and_then(|h| {
+            let view = valid_view(&h.view).ok()?.to_string();
+            Some(Handoff { view, project: handoff_project(h.project.as_deref()).map(String::from) })
         }))
     })
     .await?
@@ -267,10 +306,45 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("config.json");
         assert!(should_switch("0.6.0", "0.7.0", crate::config::read_switch_attempted(&p).as_deref()));
-        crate::config::save_switch(&p, "0.7.0", "review", None, None).unwrap();
-        // B takes the hand-off; the guard stays.
-        assert!(crate::config::take_switch_handoff(&p, None).unwrap().is_some());
+        crate::config::save_switch(&p, "0.7.0", "review", None, 1_000, None).unwrap();
+        // B takes the hand-off; the guard stays, since B still runs 0.6.0.
+        let keep = |a: &str| keep_attempted(a, "0.6.0");
+        assert!(crate::config::take_switch_handoff(&p, &keep, None).unwrap().is_some());
         assert!(!should_switch("0.6.0", "0.7.0", crate::config::read_switch_attempted(&p).as_deref()));
+        // A later start that did reach 0.7.0 drops the guard; 0.7.1 then switches once more.
+        let keep = |a: &str| keep_attempted(a, "0.7.0");
+        crate::config::take_switch_handoff(&p, &keep, None).unwrap();
+        assert_eq!(crate::config::read_switch_attempted(&p), None);
+        assert!(should_switch("0.7.0", "0.7.1", crate::config::read_switch_attempted(&p).as_deref()));
+    }
+
+    #[test]
+    fn only_a_fully_installed_package_counts() {
+        assert_eq!(installed_from_dpkg("ii \t0.7.0"), Some("0.7.0".into()));
+        assert_eq!(installed_from_dpkg("ii \t0.7.0\n"), Some("0.7.0".into()));
+        for out in ["iU \t0.7.0", "iF \t0.7.0", "rc \t0.7.0", "un \t", "ii \t", "0.7.0", ""] {
+            assert_eq!(installed_from_dpkg(out), None, "{out:?}");
+        }
+    }
+
+    #[test]
+    fn a_guard_is_kept_only_while_it_is_ahead() {
+        assert!(keep_attempted("0.7.0", "0.6.0"));
+        assert!(!keep_attempted("0.7.0", "0.7.0"));
+        assert!(!keep_attempted("0.7.0", "0.8.0"));
+        assert!(!keep_attempted("junk", "0.6.0"));
+    }
+
+    #[test]
+    fn a_handoff_is_good_for_two_minutes() {
+        let now = 10_000_000;
+        assert!(handoff_fresh(Some(now), now));
+        assert!(handoff_fresh(Some(now - HANDOFF_MAX_AGE_MS), now));
+        assert!(!handoff_fresh(Some(now - HANDOFF_MAX_AGE_MS - 1), now));
+        assert!(handoff_fresh(Some(now + 5_000), now), "a little clock slack");
+        assert!(!handoff_fresh(Some(now + 60_000), now));
+        assert!(!handoff_fresh(None, now));
+        assert_eq!(HANDOFF_MAX_AGE_MS, 120_000);
     }
 
     #[test]

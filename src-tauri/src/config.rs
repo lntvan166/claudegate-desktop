@@ -1171,10 +1171,10 @@ pub fn read_switch_attempted(path: &Path) -> Option<String> {
     v.get(AUTO_SWITCH_KEY)?.get("attempted")?.as_str().map(String::from)
 }
 
-/// Records a switch about to happen: the version it goes to, and the view and project to reopen.
-/// Replaces `autoSwitch` whole; every other key is kept.
-pub fn save_switch(path: &Path, attempted: &str, view: &str, project: Option<&str>, guard: Option<&Path>) -> Result<(), String> {
-    let entry = serde_json::json!({ "attempted": attempted, "view": view, "project": project });
+/// Records a switch about to happen: the version it goes to, when (`at`, ms since the epoch), and the
+/// view and project to reopen. Replaces `autoSwitch` whole; every other key is kept.
+pub fn save_switch(path: &Path, attempted: &str, view: &str, project: Option<&str>, at_ms: i64, guard: Option<&Path>) -> Result<(), String> {
+    let entry = serde_json::json!({ "attempted": attempted, "view": view, "project": project, "at": at_ms });
     update_config(path, guard, |obj, _| {
         obj.insert(AUTO_SWITCH_KEY.into(), entry);
         Ok(())
@@ -1182,19 +1182,43 @@ pub fn save_switch(path: &Path, attempted: &str, view: &str, project: Option<&st
     .map(|_| ())
 }
 
-/// The view and project a switch left for this process, taken once: they are removed and only
-/// `attempted` (the loop guard) stays. `None` when there is nothing to take; nothing is written then.
-pub fn take_switch_handoff(path: &Path, guard: Option<&Path>) -> Result<Option<(String, Option<String>)>, String> {
+/// What a switch left for the next process: the view, the project and when it was written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchHandoff {
+    pub view: String,
+    pub project: Option<String>,
+    pub at_ms: Option<i64>,
+}
+
+/// Takes the hand-off a switch left, once: `view`, `project` and `at` are removed. `attempted` (the
+/// loop guard) stays while `keep_attempted` says so, and is dropped once it no longer guards anything
+/// (the running version reached it). Nothing is written when nothing changes.
+pub fn take_switch_handoff(path: &Path, keep_attempted: &dyn Fn(&str) -> bool, guard: Option<&Path>) -> Result<Option<SwitchHandoff>, String> {
     let mut out = None;
     update_config_if(path, guard, |obj, _| {
         let Some(entry) = obj.get_mut(AUTO_SWITCH_KEY).and_then(|e| e.as_object_mut()) else { return Ok(false) };
+        let mut changed = false;
         let view = entry.remove("view");
         let project = entry.remove("project");
-        let Some(view) = view else { return Ok(project.is_some()) };
-        if let Some(v) = view.as_str() {
-            out = Some((v.to_string(), project.and_then(|p| p.as_str().map(String::from))));
+        let at = entry.remove("at");
+        changed |= view.is_some() || project.is_some() || at.is_some();
+        if let Some(v) = view.as_ref().and_then(|v| v.as_str()) {
+            out = Some(SwitchHandoff {
+                view: v.to_string(),
+                project: project.and_then(|p| p.as_str().map(String::from)),
+                at_ms: at.and_then(|a| a.as_i64()),
+            });
         }
-        Ok(true)
+        let stale = entry.get("attempted").is_some_and(|a| !a.as_str().is_some_and(keep_attempted));
+        if stale {
+            entry.remove("attempted");
+            changed = true;
+        }
+        if entry.is_empty() {
+            obj.remove(AUTO_SWITCH_KEY);
+            changed = true;
+        }
+        Ok(changed)
     })?;
     Ok(out)
 }
@@ -1382,27 +1406,45 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("config.json");
         std::fs::write(&p, r#"{ "editor": "code -g {path}:{line}:{col}", "readOnly": true }"#).unwrap();
+        let keep = |_: &str| true;
         assert_eq!(read_switch_attempted(&p), None);
-        assert_eq!(take_switch_handoff(&p, None).unwrap(), None);
-        save_switch(&p, "0.7.0", "gitlog", Some("/w/a"), None).unwrap();
+        assert_eq!(take_switch_handoff(&p, &keep, None).unwrap(), None);
+        save_switch(&p, "0.7.0", "gitlog", Some("/w/a"), 1_000, None).unwrap();
         assert_eq!(read_switch_attempted(&p).as_deref(), Some("0.7.0"));
-        assert_eq!(take_switch_handoff(&p, None).unwrap(), Some(("gitlog".into(), Some("/w/a".into()))));
+        let h = take_switch_handoff(&p, &keep, None).unwrap().unwrap();
+        assert_eq!(h, SwitchHandoff { view: "gitlog".into(), project: Some("/w/a".into()), at_ms: Some(1_000) });
         // Taken once; the guard stays, and so does everything else in the file.
-        assert_eq!(take_switch_handoff(&p, None).unwrap(), None);
+        assert_eq!(take_switch_handoff(&p, &keep, None).unwrap(), None);
         assert_eq!(read_switch_attempted(&p).as_deref(), Some("0.7.0"));
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(v["readOnly"], true);
         assert_eq!(v["editor"], VSCODE);
+        assert_eq!(v["autoSwitch"], serde_json::json!({ "attempted": "0.7.0" }));
         // No project selected.
-        save_switch(&p, "0.7.1", "review", None, None).unwrap();
-        assert_eq!(take_switch_handoff(&p, None).unwrap(), Some(("review".into(), None)));
+        save_switch(&p, "0.7.1", "review", None, 2_000, None).unwrap();
+        assert_eq!(take_switch_handoff(&p, &keep, None).unwrap().map(|h| (h.view, h.project)), Some(("review".into(), None)));
+    }
+
+    #[test]
+    fn a_guard_that_guards_nothing_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.json");
+        save_switch(&p, "0.7.0", "review", None, 1_000, None).unwrap();
+        // Still below 0.7.0: kept.
+        take_switch_handoff(&p, &|a| a == "0.7.0", None).unwrap();
+        assert_eq!(read_switch_attempted(&p).as_deref(), Some("0.7.0"));
+        // Reached it: dropped, and the empty entry with it.
+        assert_eq!(take_switch_handoff(&p, &|_| false, None).unwrap(), None);
+        assert_eq!(read_switch_attempted(&p), None);
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert!(v.get("autoSwitch").is_none());
     }
 
     #[test]
     fn a_switch_is_never_written_under_the_claudegate_home() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("config.json");
-        assert!(save_switch(&p, "0.7.0", "review", None, Some(dir.path())).is_err());
+        assert!(save_switch(&p, "0.7.0", "review", None, 0, Some(dir.path())).is_err());
         assert!(!p.exists());
     }
 }

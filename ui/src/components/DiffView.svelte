@@ -250,6 +250,15 @@
     return refLines(sel, placed, changes);
   }
 
+  /** Text is selected on either side of the diff. */
+  export function hasSelection(): boolean {
+    if (!editor) return false;
+    return [editor.getOriginalEditor(), editor.getModifiedEditor()].some((e) => {
+      const sel = e.getSelection();
+      return !!sel && !sel.isEmpty();
+    });
+  }
+
   type CodeEditor = import("monaco-editor/editor/editor.api.js").editor.IStandaloneCodeEditor;
 
   /** VS Code's go-to gesture on one side: Ctrl/Cmd+hover underlines the word, click or F12 opens. */

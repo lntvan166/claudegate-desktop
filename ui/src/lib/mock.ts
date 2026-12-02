@@ -1453,9 +1453,11 @@ export const mockApi: Api = {
     return () => void progressHandlers.delete(handler);
   },
   // `?switch=<ver>`: a newer .deb was installed outside the app; every focus offers it (no throttle
-  // here). The real switch restarts; the preview marks it in the URL hash and stays.
+  // here). The real switch restarts; the preview marks <html data-switched> and stays. `&switchFail`
+  // makes the switch fail the way an unwritable config.json would.
   switchCheck: () => delay(new URLSearchParams(location.search).get("switch")),
   switchNow: async (view, project) => {
+    if (new URLSearchParams(location.search).has("switchFail")) throw "Cannot save config.json: Permission denied (os error 13)";
     console.info("mock switch_now", view, project);
     document.documentElement.dataset.switched = view;
   },

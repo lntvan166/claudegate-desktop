@@ -219,6 +219,23 @@ pub fn dpkg_version(dpkg_query: &Path) -> Result<String, String> {
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("Could not run dpkg-query: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("dpkg-query failed ({}).", out.status));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// `claude-gate`'s dpkg status and version, as `<Status-Abbrev>\t<Version>` (`ii \t0.7.0` for an
+/// installed package). Unprivileged, no shell; a non-zero exit (no such package) is an error.
+pub fn dpkg_status_version(dpkg_query: &Path) -> Result<String, String> {
+    let out = Command::new(dpkg_query)
+        .args(["-W", "-f=${db:Status-Abbrev}\t${Version}", DPKG_PACKAGE])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Could not run dpkg-query: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("dpkg-query failed ({}).", out.status));
+    }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 

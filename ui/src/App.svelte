@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import ActionBar from "./components/ActionBar.svelte";
   import DiffView from "./components/DiffView.svelte";
@@ -78,7 +78,18 @@
   import { actionFor, decisionFor, diffKeyFor, DIFF_HIDDEN_REFUSAL, isUndoKey, isTypingTarget, isViewKey, nextIndex, READ_ONLY_REFUSAL, refKeyFor, viewKeyLabel, WAITING_REFUSAL } from "./lib/keys";
   import { writeClipboard } from "./lib/clipboard";
   import { firstShown, needsFocusMove, overlayShown, OVERLAY_SELECTOR } from "./lib/viewSwitch";
-  import { IDLE_RETRY_MS, NOTICE_MS, isIdle, noticeText, readHandoff } from "./lib/autoSwitch";
+  import {
+    IDLE_OVERLAY_SELECTOR,
+    IDLE_RETRY_MS,
+    NOTICE_MS,
+    activityDuringNotice,
+    failedText,
+    isIdle,
+    isTextEntry,
+    moveDue,
+    noticeText,
+    readHandoff,
+  } from "./lib/autoSwitch";
   import { clipboardText, formatRef, pasteHint, refRange, type LineRange } from "./lib/ref";
   import type { RowRef } from "./lib/rows";
   import { basename, groupsFor, restoreSelection, rowsOf, sameRow, scopeKind, scopeLabel, selectionAfterList, sortProjects, type Row } from "./lib/rows";
@@ -171,45 +182,101 @@
   // Switching to a newer .deb installed outside the app (lib/autoSwitch.ts, src-tauri auto_switch.rs).
   /** The version shown in the "Switching to …" notice, while it counts down. */
   let switchTo = $state<string | null>(null);
+  /** When the notice went up: any input from then on cancels the restart. */
+  let noticeAt = 0;
   /** A version the backend offered, waiting for the user to go idle. */
   let switchWanted: string | null = null;
+  /** A switch failed this session: say so once and stop offering it. */
+  let switchOff = false;
   let switchTimer: ReturnType<typeof setTimeout> | undefined;
-  let lastKeyAt: number | null = null;
+  let lastActivityAt: number | null = null;
+  let lastMoveAt: number | null = null;
+  let lastDecisionAt: number | null = null;
   let updateBusy = false;
-  const noteKey = () => (lastKeyAt = Date.now());
+  const inNotice = (e: Event) => e.target instanceof Node && !!document.querySelector(".switch-notice")?.contains(e.target);
+  /** A key, click or wheel: the user is working. During the notice it puts the notice away (Esc is "Not now"). */
+  function noteActivity(e: Event) {
+    lastActivityAt = Date.now();
+    if (!switchTo || inNotice(e)) return;
+    if (e instanceof KeyboardEvent && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      deferSwitch();
+      return;
+    }
+    hideNotice();
+  }
+  /** Mouse moves count too, throttled; they never hide the notice (it has to be reachable), but they stop the restart. */
+  function noteMove(e: Event) {
+    const now = Date.now();
+    if (!moveDue(lastMoveAt, now)) return;
+    lastMoveAt = now;
+    if (!inNotice(e)) lastActivityAt = now;
+  }
+  function focusInText(): boolean {
+    const a = document.activeElement as HTMLElement | null;
+    if (!a || a === document.body) return false;
+    return isTextEntry({ tagName: a.tagName, isContentEditable: a.isContentEditable, inMonaco: !!a.closest(".monaco-editor") });
+  }
+  function textSelected(): boolean {
+    if (diffView?.hasSelection()) return true;
+    try {
+      return (window.getSelection()?.toString() ?? "") !== "";
+    } catch {
+      return false;
+    }
+  }
   const userIdle = () =>
     isIdle({
-      overlayOpen: overlayUp() || settingsOpen || !!launchAsk || !!protectAsk || !!rowMenu,
+      overlayOpen:
+        overlayShown(document.querySelectorAll<HTMLElement>(IDLE_OVERLAY_SELECTOR)) ||
+        settingsOpen ||
+        !!launchAsk ||
+        !!protectAsk ||
+        !!rowMenu,
+      helpOpen,
+      textFocus: focusInText(),
+      selection: textSelected(),
       setupBusy: captureBusy,
       updateBusy,
       decideBusy: busy,
-      lastKeyAt,
+      undoPending: !!(shownResult?.undo || shownResult?.retry),
+      lastDecisionAt,
+      lastActivityAt,
       now: Date.now(),
     });
   /** Shows the notice once the user is idle (asking again every second while focused), then restarts. */
   function trySwitch() {
     clearTimeout(switchTimer);
-    if (!switchWanted || switchTo) return;
+    if (!switchWanted || switchTo || switchOff) return;
     if (!userIdle()) {
       if (document.hasFocus()) switchTimer = setTimeout(trySwitch, IDLE_RETRY_MS);
       return;
     }
     switchTo = switchWanted;
+    noticeAt = Date.now();
     switchTimer = setTimeout(() => void finishSwitch(), NOTICE_MS);
   }
+  /** Puts the notice away and waits for idle again. */
+  function hideNotice() {
+    switchTo = null;
+    trySwitch();
+  }
   async function finishSwitch() {
-    // Busy again during the notice (a key, a menu): put it away and wait for idle once more.
-    if (!userIdle()) {
-      switchTo = null;
-      trySwitch();
+    // Any input since the notice went up, or busy again: put it away and wait for idle once more.
+    if (activityDuringNotice(lastActivityAt, noticeAt) || !userIdle()) {
+      hideNotice();
       return;
     }
     try {
       await switchNow(appView, selected); // restarts on success
-    } catch {
-      // Nothing newer after all, or an update started: drop it until the next focus.
+    } catch (e) {
+      // Not switched (config.json unwritable, nothing newer after all, an update started): say it
+      // once and leave it for this session.
       switchTo = null;
       switchWanted = null;
+      switchOff = true;
+      announce(failedText(String(e)));
     }
   }
   /** "Not now": nothing until the window gains focus again. */
@@ -219,7 +286,7 @@
     switchWanted = null;
   }
   async function onFocusGained() {
-    if (switchTo) return;
+    if (switchTo || switchOff) return;
     try {
       const v = await switchCheck();
       if (v) switchWanted = v;
@@ -464,6 +531,17 @@
   const shownResult = $derived(
     result && !canDecide ? { ...result, undo: undefined, retry: undefined } : result,
   );
+  /** When a decision last finished: a restart within `DECISION_QUIET_MS` of it would lose its Undo. */
+  let wasBusy = false;
+  $effect(() => {
+    const b = busy;
+    if (wasBusy && !b) lastDecisionAt = Date.now();
+    wasBusy = b;
+  });
+  // A launch prompt takes the user's attention: the switch notice gives way and waits.
+  $effect(() => {
+    if (launchAsk && switchTo) untrack(hideNotice);
+  });
   /** What the tab's bulk actions touch and count: see `bulkKeys`. */
   const bulk = $derived.by(() => {
     if (!view) return [];
@@ -1402,7 +1480,10 @@
         if (handoff?.view === "gitlog") setView("gitlog");
       });
     window.addEventListener("keydown", onKey);
-    window.addEventListener("keydown", noteKey, true);
+    window.addEventListener("keydown", noteActivity, true);
+    window.addEventListener("pointerdown", noteActivity, true);
+    window.addEventListener("wheel", noteActivity, { capture: true, passive: true });
+    window.addEventListener("mousemove", noteMove, { capture: true, passive: true });
     const offFocus = onWindowFocus(() => void onFocusGained());
     const off = onChanged(({ roots }) => {
       // A takeover, a config change or the selected project's own change can alter what Settings shows.
@@ -1433,7 +1514,10 @@
       document.removeEventListener("scroll", pinScroll, true);
       window.removeEventListener("scroll", pinWindow);
       window.removeEventListener("keydown", onKey);
-      window.removeEventListener("keydown", noteKey, true);
+      window.removeEventListener("keydown", noteActivity, true);
+      window.removeEventListener("pointerdown", noteActivity, true);
+      window.removeEventListener("wheel", noteActivity, true);
+      window.removeEventListener("mousemove", noteMove, true);
       void offFocus.then((f) => f());
       clearTimeout(switchTimer);
       rechecks.clear();
