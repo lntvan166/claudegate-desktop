@@ -509,7 +509,7 @@ dependencies = [
 
 [[package]]
 name = "claudegate-desktop"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.23.1",
  "claudegate-core",
