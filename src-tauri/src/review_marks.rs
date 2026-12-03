@@ -110,8 +110,8 @@ pub fn known_paths(requested: &[String], scopes: &[PathBuf], known: &HashSet<Str
         .collect()
 }
 
-/// Where a path's git reads start: its nearest existing folder inside its scope (canonical, and
-/// still inside the canonical scope: a symlinked folder pointing out of it is refused), and the
+/// Where a path's git reads start: its nearest existing folder inside its scope (whose canonical
+/// form must lie inside the canonical scope: a symlinked folder pointing out of it is refused), and the
 /// names below that folder. `None` for a path in `.git`, a scope that is gone, or a name that is
 /// not UTF-8.
 fn anchor(path: &Path, scopes: &[PathBuf]) -> Option<(PathBuf, Vec<String>)> {
@@ -134,7 +134,9 @@ fn anchor(path: &Path, scopes: &[PathBuf]) -> Option<(PathBuf, Vec<String>)> {
     if !real_dir.starts_with(&real_scope) {
         return None;
     }
-    Some((real_dir, rest))
+    // The canonical forms only decide; git runs in `dir` as spelled (Windows' canonical form is the
+    // verbatim `\\?\C:\…`, which git does not take as a working directory).
+    Some((dir.to_path_buf(), rest))
 }
 
 /// One repository's reads: its root and the rows (index into the request, path in the repo).
