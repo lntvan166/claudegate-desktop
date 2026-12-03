@@ -8,7 +8,8 @@ export type GitMarkKind = "committed" | "modified" | "staged" | "untracked" | "d
 /** One row's mark, by the path its session stores. */
 export type PathMark = { path: string; mark: GitMarkKind; repo: string; head: string | null };
 
-export type ReviewMarksView = { queryId: number; marks: PathMark[] };
+/** `unknown`: paths whose repository could not be read this time. */
+export type ReviewMarksView = { queryId: number; marks: PathMark[]; unknown?: string[] };
 
 /** The marks by path. */
 export type MarkMap = ReadonlyMap<string, PathMark>;
@@ -17,6 +18,16 @@ export const NO_MARKS: MarkMap = new Map();
 
 export function markMap(v: ReviewMarksView): MarkMap {
   return new Map(v.marks.map((m) => [m.path, m]));
+}
+
+/** A fresh read over `prev` (the same project's): a path whose repository could not be read keeps its old mark. */
+export function mergeMarks(prev: MarkMap, v: ReviewMarksView): MarkMap {
+  const next = new Map(v.marks.map((m) => [m.path, m]));
+  for (const p of v.unknown ?? []) {
+    const old = prev.get(p);
+    if (old && !next.has(p)) next.set(p, old);
+  }
+  return next;
 }
 
 const GLYPH: Record<GitMarkKind, string> = { committed: "✓", modified: "●", staged: "●", untracked: "U", deleted: "D" };
@@ -29,7 +40,7 @@ const baseName = (p: string) => p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ||
 export function markTooltip(m: Pick<PathMark, "mark" | "repo" | "head">): string {
   switch (m.mark) {
     case "committed":
-      return m.head ? `Committed in ${baseName(m.repo)} (HEAD ${m.head.slice(0, 7)})` : `Committed in ${baseName(m.repo)}`;
+      return m.head ? `Current file committed in ${baseName(m.repo)} (HEAD ${m.head.slice(0, 7)})` : `Current file committed in ${baseName(m.repo)}`;
     case "modified":
       return "Modified, not committed";
     case "staged":
@@ -62,13 +73,24 @@ export const isUncommitted = (k: GitMarkKind) => k !== "committed";
 export const FOLDER_TOOLTIP = "Has files that are not committed";
 export const FOLDER_LABEL = "has uncommitted files";
 
-/** Whether any file under `n` carries an uncommitted mark: a folder row then shows `●`. */
+const memo = new WeakMap<MarkMap, WeakMap<object, boolean>>();
+
+/**
+ * Whether any file under `n` carries an uncommitted mark: a collapsed folder row then shows `●`.
+ * Memoised per marks map and node, so a tree of folders costs one walk, not one per folder.
+ */
 export function folderUncommitted<T extends { path: string }>(n: TreeNode<T>, marks: MarkMap): boolean {
   if (n.kind === "file") {
     const m = n.item ? marks.get(n.item.path) : undefined;
     return !!m && isUncommitted(m.mark);
   }
-  return (n.children ?? []).some((c) => folderUncommitted(c, marks));
+  let seen = memo.get(marks);
+  if (!seen) memo.set(marks, (seen = new WeakMap()));
+  const hit = seen.get(n);
+  if (hit !== undefined) return hit;
+  const v = (n.children ?? []).some((c) => folderUncommitted(c, marks));
+  seen.set(n, v);
+  return v;
 }
 
 /** Every path the three tabs show, each once, sorted: what one refresh asks marks for. */

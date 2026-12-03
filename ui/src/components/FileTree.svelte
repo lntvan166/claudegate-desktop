@@ -383,9 +383,9 @@
       <img class="icon" src={iconFor(n.name, "folder", open, theme)} alt="" draggable="false" />
       <span class="name">{n.name}</span>
       {#if !open}<span class="meta num">{countFiles(n)}</span>{/if}
-      {#if folderUncommitted(n, marks)}
+      {#if !open && folderUncommitted(n, marks)}
         <span class="spacer"></span>
-        <span class="gitmark modified" title={FOLDER_TOOLTIP}><span aria-hidden="true">●</span><span class="sr-only">, {FOLDER_LABEL}</span></span>
+        <span class="gitmark modified" title={FOLDER_TOOLTIP} aria-hidden="true">●</span><span class="sr-only">, {FOLDER_LABEL}</span>
       {/if}
     </button>
     {#if folderActs}
@@ -483,7 +483,8 @@
         {#if row.waiting}<span class="meta waiting" title="Captured before Claude wrote it; the write hasn't landed yet">waiting for write…</span>{/if}
         {@render stats(row)}
         {#if gm}
-          <span class="gitmark {gm.mark}" title={markTooltip(gm)}><span aria-hidden="true">{markGlyph(gm.mark)}</span><span class="sr-only">, {markLabel(gm.mark)}</span></span>
+          <!-- Only the glyph hides under the row's actions; the spoken meaning stays outside it. -->
+          <span class="gitmark {gm.mark}" title={markTooltip(gm)} aria-hidden="true">{markGlyph(gm.mark)}</span><span class="sr-only">, {markLabel(gm.mark)}</span>
         {/if}
       </button>
       <!-- Mouse shortcuts; the keyboard equivalents are A, R and O on the selected row. -->

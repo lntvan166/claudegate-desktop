@@ -110,8 +110,9 @@ fn chunks_stay_under_the_budget_in_order() {
 
 #[test]
 fn ls_files_output() {
-    let t = parse_ls_files("a.ts\0dir/b c.md\0");
+    let t = parse_ls_files("H a.ts\0H dir/b c.md\0S skip.ts\0h assumed.ts\0s both.ts\0");
     assert!(t.contains("a.ts") && t.contains("dir/b c.md"));
+    // Skip-worktree and assume-unchanged: unknown, never committed.
     assert_eq!(t.len(), 2);
     assert!(parse_ls_files("").is_empty());
 }

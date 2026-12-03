@@ -7,7 +7,7 @@
 //!   with the rest of the path, is the file's path in that repository: no canonicalising, so a
 //!   folder reached through a symlink still maps.
 //! - **Committed rule.** A path is committed when `git status` does not list it, it exists on
-//!   disk, and the index tracks it. Not listed and missing on disk (or not tracked: an ignored
+//!   disk, and the index tracks it plainly (not skip-worktree, not assume-unchanged). Not listed and missing on disk (or not tracked: an ignored
 //!   file) is no mark.
 use std::collections::HashMap;
 
@@ -135,9 +135,11 @@ pub fn chunks(rels: &[String], budget: usize) -> Vec<std::ops::Range<usize>> {
     out
 }
 
-/// `git ls-files -z` output: the tracked paths.
+/// `git ls-files -z -v` output: the paths tracked plainly (tag `H`). A skip-worktree entry (`S`)
+/// or an assume-unchanged one (a lowercase tag) is left out: status does not look at its working
+/// tree file, so whether it is committed is unknown, and it gets no mark.
 pub fn parse_ls_files(out: &str) -> std::collections::HashSet<String> {
-    out.split('\0').filter(|p| !p.is_empty()).map(String::from).collect()
+    out.split('\0').filter_map(|r| r.strip_prefix("H ")).filter(|p| !p.is_empty()).map(String::from).collect()
 }
 
 /// Whether `path` lies inside `scope` (or is it), by whole components, with no `.` or `..`

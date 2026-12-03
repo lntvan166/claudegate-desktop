@@ -91,8 +91,21 @@ pub fn diff_for(home: &Path, scope: &str, kind: DiffKind, key: &str) -> Result<D
     }
 }
 
-/// Records each scope's session file against its project root so the watcher can map events.
+/// Each project's scope roots as its last load found them (by `ProjectView::root`), so the
+/// Review's git marks reuse them instead of walking for worktrees again.
+static SCOPES: Mutex<Option<std::collections::HashMap<String, Vec<PathBuf>>>> = Mutex::new(None);
+
+/// The scope roots of `root` (as `ProjectView::root` spells it) from its last load, if any.
+pub fn scopes_of(root: &str) -> Option<Vec<PathBuf>> {
+    SCOPES.lock().ok()?.as_ref()?.get(root).cloned()
+}
+
+/// Records each scope's session file against its project root so the watcher can map events,
+/// and the scope list for the git marks.
 fn remember(known: &KnownMap, home: &Path, view: &ProjectView) {
+    if let Ok(mut s) = SCOPES.lock() {
+        s.get_or_insert_with(Default::default).insert(view.root.clone(), view.scopes.iter().map(|s| PathBuf::from(&s.root)).collect());
+    }
     let Ok(mut k) = known.lock() else { return };
     k.retain(|(r, _)| r != &view.root);
     for s in &view.scopes {

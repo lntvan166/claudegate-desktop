@@ -141,6 +141,24 @@ describe("AuditRefresher", () => {
     release();
   });
 
+  it("supersede starts at once, with a read in flight, and the old read's end changes nothing", async () => {
+    const releases: (() => void)[] = [];
+    const run = vi.fn(() => new Promise<void>((res) => releases.push(res)));
+    const r = mk(run);
+    r.request();
+    r.supersede();
+    expect(run).toHaveBeenCalledTimes(2);
+    // The new read is still in flight when the old one ends: a request waits for it.
+    releases[0]();
+    await vi.advanceTimersByTimeAsync(0);
+    r.request(true);
+    expect(run).toHaveBeenCalledTimes(2);
+    releases[1]();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run).toHaveBeenCalledTimes(3);
+    releases[2]();
+  });
+
   it("immediate skips the interval", async () => {
     const run = vi.fn(async () => {});
     const r = mk(run);

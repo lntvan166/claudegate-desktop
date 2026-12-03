@@ -121,6 +121,8 @@ export class AuditRefresher {
   private last = -Infinity;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private dead = false;
+  /** Bumped by every start: a run that was superseded does not touch the state when it ends. */
+  private gen = 0;
 
   constructor(
     private run: () => Promise<void>,
@@ -146,9 +148,19 @@ export class AuditRefresher {
     }
   }
 
+  /**
+   * Starts a run now, even with one in flight: for a caller whose old run is moot (another project
+   * was selected) and whose backend kills it. The old run's end then changes nothing here.
+   */
+  supersede() {
+    if (this.dead) return;
+    this.start();
+  }
+
   private start() {
     clearTimeout(this.timer);
     this.timer = undefined;
+    const gen = ++this.gen;
     this.inflight = true;
     this.dirty = false;
     this.dirtyNow = false;
@@ -156,6 +168,7 @@ export class AuditRefresher {
     void this.run()
       .catch(() => {})
       .finally(() => {
+        if (gen !== this.gen) return;
         this.inflight = false;
         if (this.dirty) this.request(this.dirtyNow);
       });

@@ -96,7 +96,7 @@
   import { basename, groupsFor, restoreSelection, rowsOf, sameRow, scopeKind, scopeLabel, selectionAfterList, sortProjects, type Row } from "./lib/rows";
   import { elsewhereOf, elsewhereSuffix, inWorkspace, launchOwnership, splitWorkspace } from "./lib/workspace";
   import { Rechecks } from "./lib/recheck";
-  import { markMap, markPaths, NO_MARKS, type MarkMap } from "./lib/gitMark";
+  import { markPaths, mergeMarks, NO_MARKS, type MarkMap } from "./lib/gitMark";
   import {
     MIN,
     STORE_KEY as PANES_KEY,
@@ -312,6 +312,8 @@
   let selected = $state<string | null>(null);
   /** The project as fetched; `view` is it without the app-only hidden rows. */
   let rawView = $state<ProjectView | null>(null);
+  /** The root `rawView` was loaded for (as `selected` spelled it). */
+  let rawViewFor: string | null = null;
   let viewError = $state<string | null>(null);
   /** Every setting as it resolves for the selected project (`settingsFor` is that project). */
   let settings = $state<SettingsView>(DEFAULT_SETTINGS);
@@ -611,7 +613,8 @@
   const markRefresher = new AuditRefresher(async () => {
     const root = selected;
     const v = view;
-    if (!root || !v || appView !== "review") return;
+    // Never the previous project's rows, while the new one's are still loading.
+    if (!root || !v || rawViewFor !== root || appView !== "review") return;
     const paths = markPaths(v);
     const q = ++markSeq;
     if (paths.length === 0) {
@@ -622,11 +625,17 @@
     try {
       const r = await reviewGitMarks(q, root, paths);
       if (root === selected && q === markSeq) {
-        gitMarks = markMap(r);
+        // A repository that could not be read this time keeps the marks it had.
+        gitMarks = mergeMarks(marksFor === root ? gitMarks : NO_MARKS, r);
         marksFor = root;
       }
     } catch {
-      // Best effort: a superseded read, or git missing. The rows keep whatever they showed.
+      // Best effort: a superseded read, or git missing. The rows keep whatever they showed; a
+      // failed read of a project still counts as its read, so later loads stay throttled.
+      if (root === selected && q === markSeq && marksFor !== root) {
+        gitMarks = NO_MARKS;
+        marksFor = root;
+      }
     }
   });
   const shownMarks = $derived(marksFor === selected ? gitMarks : NO_MARKS);
@@ -681,11 +690,14 @@
       const v = await getProject(root);
       if (seq !== viewSeq || root !== selected) return v;
       rawView = v;
+      rawViewFor = root;
       viewError = null;
       viewVersion++;
       patchSummary(v);
-      // Marks follow the rows; a project just switched to gets them at once.
-      markRefresher.request(marksFor !== root);
+      // Marks follow the rows. A project just switched to gets them at once, superseding a read
+      // of the old project still in flight (the backend kills its git processes).
+      if (marksFor !== root) markRefresher.supersede();
+      else markRefresher.request();
       if (selectedRow) {
         // Keep the selection on the fresh row object so its counts update; drop it if it is gone.
         selectedRow = restoreSelection(shownGroups(hideExtra(v, extraHide, nestedHide), tab), selectedRow);

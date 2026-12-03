@@ -1253,7 +1253,7 @@ function mockMarks(root: string, paths: string[]): PathMark[] {
 }
 
 export const mockApi: Api = {
-  reviewGitMarks: (queryId, root, paths) => new Promise((r) => setTimeout(() => r({ queryId, marks: mockMarks(root, paths) }), 400)),
+  reviewGitMarks: (queryId, root, paths) => new Promise((r) => setTimeout(() => r({ queryId, marks: mockMarks(root, paths), unknown: [] }), 400)),
   getAudit: (root) => delay(mockAudit(root)),
   dismissAudit: async (paths) => {
     await new Promise((r) => setTimeout(r, 250));

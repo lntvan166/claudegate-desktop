@@ -202,7 +202,7 @@ fn project_inputs_come_from_the_registered_project() {
     let f = fx();
     let home = f.base.join("cg");
     std::fs::create_dir_all(home.join("sessions")).unwrap();
-    assert_eq!(project_inputs(&home, &f.shop, 8), Err(UNKNOWN_PROJECT.to_string()));
+    assert_eq!(project_inputs(&home, &f.shop, None, 8), Err(UNKNOWN_PROJECT.to_string()));
     std::fs::write(home.join("workspace-roots.json"), json!([s(&f.shop)]).to_string()).unwrap();
     let pending = s(&f.shop.join("README.md"));
     let accepted = s(&f.shop.join("src/app.ts"));
@@ -214,9 +214,20 @@ fn project_inputs_come_from_the_registered_project() {
         "rejected": { rejected.clone(): { "id": format!("2026-01-01T00:00:00Z::{rejected}"), "path": rejected, "before": "a", "after": "b", "decidedAt": "2026-01-01T00:00:00Z", "sessionId": "x" } },
     });
     std::fs::write(session_file_for(&home, &f.shop), session.to_string()).unwrap();
-    let (sc, known) = project_inputs(&home, &f.shop, 8).unwrap();
+    let (sc, known) = project_inputs(&home, &f.shop, None, 8).unwrap();
     assert!(sc.contains(&f.shop), "{sc:?}");
-    assert_eq!(known, [pending, accepted, rejected].into_iter().collect::<HashSet<_>>());
+    assert_eq!(known, [pending.clone(), accepted.clone(), rejected.clone()].into_iter().collect::<HashSet<_>>());
+    // The scope list the Review's load found is used as it is, with no new walk.
+    let loaded = vec![f.shop.clone(), f.nested.clone()];
+    let (sc, _) = project_inputs(&home, &f.shop, Some(loaded.clone()), 8).unwrap();
+    assert_eq!(sc, loaded);
+    // A session that changed (another length) is read again, not served from the cache.
+    let more = s(&f.shop.join("notes/todo.md"));
+    let mut v: serde_json::Value = session;
+    v["files"][more.clone()] = json!({ "originalContent": null, "reviewStatus": "pending", "sessionId": "x", "capturedAt": "2026-01-01T00:00:00Z" });
+    std::fs::write(session_file_for(&home, &f.shop), v.to_string()).unwrap();
+    let (_, known) = project_inputs(&home, &f.shop, None, 8).unwrap();
+    assert!(known.contains(&more) && known.contains(&pending));
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -285,4 +296,41 @@ fn marks_write_nothing() {
         walk(&d.join(".git"), &mut all);
         assert!(!all.iter().any(|p| p.to_string_lossy().contains("fsmonitor--daemon")), "an fsmonitor daemon was started");
     }
+}
+
+#[test]
+fn skip_worktree_and_assume_unchanged_are_never_committed() {
+    let f = fx();
+    for p in ["src/app.ts", "-dash.md"] {
+        write(&f.shop, p, "edited behind git's back\n");
+    }
+    g(&f.shop, &["update-index", "--skip-worktree", "src/app.ts"]);
+    g(&f.shop, &["update-index", "--assume-unchanged", "--", "-dash.md"]);
+    let v = gl().review_marks("main", 1, &scopes(&f), &rows(&f)).unwrap();
+    let m = by_path(&v);
+    assert!(!m.contains_key(&s(&f.shop.join("src/app.ts"))), "skip-worktree: {:?}", m.get(&s(&f.shop.join("src/app.ts"))));
+    assert!(!m.contains_key(&s(&f.shop.join("-dash.md"))), "assume-unchanged: {:?}", m.get(&s(&f.shop.join("-dash.md"))));
+    // The rest of the repository still reads.
+    assert_eq!(m.get(&s(&f.shop.join("README.md"))).map(|x| x.0), Some(Mark::Modified));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_folder_out_of_its_scope_gets_no_mark() {
+    let f = fx();
+    // shop/linked -> the worktree: its files belong to the worktree, not to shop's scope.
+    std::os::unix::fs::symlink(&f.wt, f.shop.join("linked")).unwrap();
+    let p = s(&f.shop.join("linked/README.md"));
+    let v = gl().review_marks("main", 1, &[f.shop.clone()], &[p.clone()]).unwrap();
+    assert!(v.marks.is_empty() && v.unknown.is_empty(), "{v:?}");
+}
+
+#[test]
+fn a_repository_that_cannot_be_read_is_unknown_not_unmarked() {
+    let f = fx();
+    // A broken index: status fails in this repository only.
+    std::fs::write(f.nested.join(".git/index"), b"not an index").unwrap();
+    let v = gl().review_marks("main", 1, &scopes(&f), &rows(&f)).unwrap();
+    assert_eq!(v.unknown, vec![s(&f.nested.join("lib.go"))]);
+    assert!(by_path(&v).contains_key(&s(&f.shop.join("src/app.ts"))));
 }
