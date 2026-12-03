@@ -27,6 +27,7 @@ import type { CheckoutUncommitted, RepoUncommitted, UncommittedFile, Uncommitted
 import { mirror, pushRecent, type BranchName, type CompareFiles, type CompareRow, type Pair, type RepoCompare, type SideCommit } from "../gitlog/compare";
 import { DEFAULT_GITLOG_CONFIG, SCAN_DEPTH_MAX, type GitLogConfig, type RepoView } from "../gitlog/repos";
 import { DEFAULT_PROTECTED, globMatcher, type ExcludeOwner, type Resolved } from "./settings";
+import type { GitMarkKind, PathMark } from "./gitMark";
 
 const SHOP = "/home/dev/src/shop-api";
 const WT = `${SHOP}/.worktrees/checkout-v2`;
@@ -93,7 +94,15 @@ const views: Record<string, ProjectView> = {
       pending(WT, ".github/workflows/ci.yml", 7, 3),
     ],
     // src/index.ts accepted twice: the log is append-only, so one path can repeat.
-    accepted: [record(SHOP, "src/index.ts", 95, 6, 2), record(SHOP, "tsconfig.json", 240, 1, 1), record(SHOP, "src/index.ts", 300, 3, 1)],
+    accepted: [
+      record(SHOP, "src/index.ts", 95, 6, 2),
+      record(SHOP, "tsconfig.json", 240, 1, 1),
+      record(SHOP, "src/index.ts", 300, 3, 1),
+      // One of each git mark on the Accepted tab (see mockMarks).
+      record(SHOP, "src/api/routes/refunds.ts", 120, 18, 4),
+      record(SHOP, "scripts/backfill.sh", 130, 22, 0),
+      record(SHOP, "src/api/legacy.ts", 150, 0, 40),
+    ],
     rejected: [record(SHOP, "src/legacy/session.js", 180, 0, 112)],
     nextRecheckAt: null,
   },
@@ -1210,7 +1219,41 @@ function mockUncommitted(queryId: number, ids: string[]): UncommittedView {
   return { queryId, repos };
 }
 
+/**
+ * The git mark of each row (review_marks.rs), so the preview shows every one: listed paths by
+ * name, then a pending new file untracked, any other pending file modified, any record committed.
+ * field-notes is not a git repository: no marks. `?marks=none` turns them all off.
+ */
+const MARKED: Record<string, GitMarkKind> = {
+  [`${SHOP}/package.json`]: "staged",
+  [`${SHOP}/src/api/routes/orders.ts`]: "staged",
+  [`${SHOP}/src/utils.ts`]: "committed",
+  [`${SHOP}/internal/refunds/refund.go`]: "committed",
+  [`${SHOP}/docker-compose.yml`]: "committed",
+  [`${SHOP}/docs/runbook.md`]: "deleted",
+  [`${SHOP}/tsconfig.json`]: "modified",
+  [`${SHOP}/src/api/routes/refunds.ts`]: "staged",
+  [`${SHOP}/scripts/backfill.sh`]: "untracked",
+  [`${SHOP}/src/api/legacy.ts`]: "deleted",
+  [`${SHOP}/src/legacy/session.js`]: "deleted",
+  [`${WT}/.github/workflows/ci.yml`]: "committed",
+  [`${HERDR}/Cargo.toml`]: "modified",
+};
+function mockMarks(root: string, paths: string[]): PathMark[] {
+  if (new URLSearchParams(location.search).get("marks") === "none") return [];
+  const v = views[root];
+  if (!v || root === NOTES) return [];
+  const newFiles = new Set(v.pending.filter((p) => p.newFile).map((p) => p.path));
+  const pendingPaths = new Set(v.pending.map((p) => p.path));
+  return paths.flatMap((path) => {
+    const mark: GitMarkKind = MARKED[path] ?? (newFiles.has(path) ? "untracked" : pendingPaths.has(path) ? "modified" : "committed");
+    const repo = v.scopes.filter((s) => path.startsWith(`${s.root}/`)).sort((a, b) => b.root.length - a.root.length)[0]?.root ?? root;
+    return [{ path, mark, repo, head: head(repo.length) }];
+  });
+}
+
 export const mockApi: Api = {
+  reviewGitMarks: (queryId, root, paths) => new Promise((r) => setTimeout(() => r({ queryId, marks: mockMarks(root, paths) }), 400)),
   getAudit: (root) => delay(mockAudit(root)),
   dismissAudit: async (paths) => {
     await new Promise((r) => setTimeout(r, 250));

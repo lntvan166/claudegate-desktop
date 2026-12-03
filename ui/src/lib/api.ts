@@ -23,6 +23,7 @@ import type { CombinedLeft, CombinedView } from "../gitlog/combined";
 import type { BlameLine } from "../gitlog/blame";
 import type { BranchName, CompareFiles, CompareView, Pair, SideCommit } from "../gitlog/compare";
 import type { UncommittedSide, UncommittedView } from "../gitlog/uncommitted";
+import type { ReviewMarksView } from "./gitMark";
 
 export type { AuditView, CaptureView, HookReplacedView, HookView, InstallView, UpdateView };
 export type { GitLogConfig, RepoView };
@@ -303,6 +304,12 @@ export interface Api {
    * `submodule` is the row's flag: a submodule's HEAD and index sides read as `Subproject commit <sha>`.
    */
   gitlogUncommittedFile(repo: string, checkout: string, path: string, side: UncommittedSide, submodule?: boolean): Promise<FileView>;
+  /**
+   * The git mark of each Review row of project `root` (review_marks.rs). Read-only. Paths its sessions do not hold, or
+   * that lie outside its scopes, are dropped. Starts query `queryId` on the window's `#reviewmark` channel, superseding
+   * the previous one (which then rejects with "stale query").
+   */
+  reviewGitMarks(queryId: number, root: string, paths: string[]): Promise<ReviewMarksView>;
 }
 
 const tauriApi: Api = {
@@ -389,6 +396,7 @@ const tauriApi: Api = {
   gitlogUncommitted: (queryId, repos, limit) => invoke<UncommittedView>("gitlog_uncommitted", { queryId, repos, limit: limit ?? null }),
   gitlogUncommittedFile: (repo, checkout, path, side, submodule) =>
     invoke<FileView>("gitlog_uncommitted_file", { repo, checkout, path, side, submodule: submodule ?? false }),
+  reviewGitMarks: (queryId, root, paths) => invoke<ReviewMarksView>("review_git_marks", { queryId, root, paths }),
 };
 
 let chosen: Promise<Api> | undefined;
@@ -502,3 +510,4 @@ export const gitlogBranches = async (repos: string[]) => (await api()).gitlogBra
 export const gitlogUncommitted = async (queryId: number, repos: string[], limit?: number) => (await api()).gitlogUncommitted(queryId, repos, limit);
 export const gitlogUncommittedFile = async (repo: string, checkout: string, path: string, side: UncommittedSide, submodule?: boolean) =>
   (await api()).gitlogUncommittedFile(repo, checkout, path, side, submodule);
+export const reviewGitMarks = async (queryId: number, root: string, paths: string[]) => (await api()).reviewGitMarks(queryId, root, paths);

@@ -47,6 +47,7 @@
     setReadOnly,
     usingMock,
     onWindowFocus,
+    reviewGitMarks,
     switchCheck,
     switchHandoff,
     switchNow,
@@ -95,6 +96,7 @@
   import { basename, groupsFor, restoreSelection, rowsOf, sameRow, scopeKind, scopeLabel, selectionAfterList, sortProjects, type Row } from "./lib/rows";
   import { elsewhereOf, elsewhereSuffix, inWorkspace, launchOwnership, splitWorkspace } from "./lib/workspace";
   import { Rechecks } from "./lib/recheck";
+  import { markMap, markPaths, NO_MARKS, type MarkMap } from "./lib/gitMark";
   import {
     MIN,
     STORE_KEY as PANES_KEY,
@@ -161,6 +163,7 @@
       reviewFocus = a instanceof HTMLElement && a !== document.body ? a : null;
     }
     appView = v;
+    if (v === "review") markRefresher.request();
     void tick().then(() => moveFocusFor(v));
   }
   /** Focus off whatever the switch just hid: into the Repositories pane, or back where the review left it. */
@@ -595,6 +598,46 @@
   });
   const auditShown = $derived(audit ?? EMPTY_AUDIT);
 
+  /** The git mark of every row of the selected project (`marksFor`), by path. */
+  let gitMarks = $state.raw<MarkMap>(NO_MARKS);
+  let marksFor = $state<string | null>(null);
+  /** Query ids only rise within a window (the backend kills an older query's git reads). */
+  let markSeq = Date.now();
+  /**
+   * Reads the marks of the rows the Review shows, in the background: the list never waits for
+   * them. One read at a time and at most one every 2 s while sessions keep changing; on a project
+   * switch, ↻ and window focus. Never polls; never while the Git log view is up.
+   */
+  const markRefresher = new AuditRefresher(async () => {
+    const root = selected;
+    const v = view;
+    if (!root || !v || appView !== "review") return;
+    const paths = markPaths(v);
+    const q = ++markSeq;
+    if (paths.length === 0) {
+      gitMarks = NO_MARKS;
+      marksFor = root;
+      return;
+    }
+    try {
+      const r = await reviewGitMarks(q, root, paths);
+      if (root === selected && q === markSeq) {
+        gitMarks = markMap(r);
+        marksFor = root;
+      }
+    } catch {
+      // Best effort: a superseded read, or git missing. The rows keep whatever they showed.
+    }
+  });
+  const shownMarks = $derived(marksFor === selected ? gitMarks : NO_MARKS);
+
+  /** ↻: the project and its git marks, now. */
+  function refreshReview() {
+    const root = selected;
+    if (!root) return;
+    void loadView(root).then(() => markRefresher.request(true));
+  }
+
   async function dismissAuditPaths(paths: string[]) {
     const before = audit;
     if (!before) return;
@@ -641,6 +684,8 @@
       viewError = null;
       viewVersion++;
       patchSummary(v);
+      // Marks follow the rows; a project just switched to gets them at once.
+      markRefresher.request(marksFor !== root);
       if (selectedRow) {
         // Keep the selection on the fresh row object so its counts update; drop it if it is gone.
         selectedRow = restoreSelection(shownGroups(hideExtra(v, extraHide, nestedHide), tab), selectedRow);
@@ -1491,7 +1536,11 @@
     window.addEventListener("pointerdown", noteActivity, true);
     window.addEventListener("wheel", noteActivity, { capture: true, passive: true });
     window.addEventListener("mousemove", noteMove, { capture: true, passive: true });
-    const offFocus = onWindowFocus(() => void onFocusGained());
+    const offFocus = onWindowFocus(() => {
+      void onFocusGained();
+      // A commit made outside the app changes marks without touching any session.
+      if (selected) markRefresher.request();
+    });
     const off = onChanged(({ roots }) => {
       // A takeover, a config change or the selected project's own change can alter what Settings shows.
       if (settingsReloadOnChange(roots, selected)) void loadSettings(selected);
@@ -1531,6 +1580,7 @@
       void off.then((f) => f());
       void offAudit.then((f) => f());
       auditRefresher.stop();
+      markRefresher.stop();
     };
   });
 </script>
@@ -1748,7 +1798,7 @@
         {#if audit && view}
           <NotCaptured audit={auditShown} projectRoot={view.root} scopeRoots={auditScopeRoots} onopen={(i) => void openAudit(i)} ondismiss={(p) => void dismissAuditPaths(p)} />
         {/if}
-        <ReviewTabs bind:this={reviewTabs} bind:filter={filterText} shown={shownPendingRows} total={counts.pending} {tab} {counts} {mode} ontab={setTab} onmode={setMode} onleave={leaveFilter} />
+        <ReviewTabs bind:this={reviewTabs} bind:filter={filterText} shown={shownPendingRows} total={counts.pending} {tab} {counts} {mode} ontab={setTab} onmode={setMode} onleave={leaveFilter} onrefresh={refreshReview} />
         {#each troubled as s (s.root)}
           <div class="notice error">
             Couldn't read the session for <b>{scopeLabel(view!, s)}</b>: {s.error}
@@ -1808,6 +1858,7 @@
               {showGroups}
               isProtected={(p) => isProtected(p)}
               ageMinDays={settings.pendingAgeMinDays.value}
+              marks={shownMarks}
               {tab}
               {mode}
               {theme}

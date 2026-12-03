@@ -8,6 +8,7 @@ pub mod discover;
 pub mod filter;
 pub mod history;
 pub mod line_merge;
+pub mod mark;
 pub mod merge;
 pub mod parse;
 pub mod remote;

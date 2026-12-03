@@ -13,6 +13,7 @@
     ontab,
     onmode,
     onleave = () => {},
+    onrefresh,
   }: {
     tab: DiffKind;
     counts: Record<DiffKind, number>;
@@ -26,6 +27,8 @@
     onmode: (m: "tree" | "list") => void;
     /** The filter box handed the keyboard back: focus the list. */
     onleave?: () => void;
+    /** ↻: reload the project's rows and their git marks; no button without it. */
+    onrefresh?: () => void;
   } = $props();
 
   const TABS: { id: DiffKind; label: string }[] = [
@@ -107,6 +110,13 @@
     {/each}
   </div>
 
+  {#if onrefresh}
+    <button class="refresh" aria-label="Refresh files and git marks" title="Refresh files and git marks" onclick={() => onrefresh?.()}>
+      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+        <path d="M13 8a5 5 0 1 1-1.5-3.55M13 2.5v2.5h-2.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+    </button>
+  {/if}
   <div class="mode" role="group" aria-label="Layout" bind:this={modeGroup}>
     <button class:on={mode === "tree"} aria-pressed={mode === "tree"} aria-label="Show as a folder tree" title="Folder tree" onclick={() => void pickMode("tree")}>
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
@@ -293,6 +303,25 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .refresh {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 26px;
+    height: 26px;
+    align-self: center;
+    margin-right: -4px;
+    border-radius: var(--radius-control);
+    color: var(--faint);
+    transition:
+      color 120ms var(--ease),
+      background 120ms var(--ease);
+  }
+  .refresh:hover {
+    color: var(--text);
+    background: var(--hover);
   }
 
   /* Tree or list: a two-button segmented control while there is room for both. */

@@ -9,6 +9,7 @@ pub mod gitlog_combined;
 pub mod gitlog_compare;
 pub mod gitlog_uncommitted;
 pub mod launch;
+pub mod review_marks;
 pub mod tray;
 pub mod update;
 #[cfg(unix)]
@@ -125,6 +126,7 @@ pub fn run() {
             gitlog_compare::gitlog_branches,
             gitlog_uncommitted::gitlog_uncommitted,
             gitlog_uncommitted::gitlog_uncommitted_file,
+            review_marks::review_git_marks,
             gitlog::gitlog_open_remote,
             tray::set_pending_count,
             update::check_update,

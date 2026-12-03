@@ -3,6 +3,7 @@
   import type { SvelteSet } from "svelte/reactivity";
   import type { DiffKind } from "../lib/api";
   import { folderPrefix, rejectPrompt, type DecideAction, type DecideTarget, type Prompt } from "../lib/decide";
+  import { FOLDER_LABEL, FOLDER_TOOLTIP, folderUncommitted, markGlyph, markLabel, markTooltip, NO_MARKS, type MarkMap } from "../lib/gitMark";
   import { iconFor, type IconTheme } from "../lib/icons";
   import { WAITING_REFUSAL } from "../lib/keys";
   import { groupKey, nodeKey, sameRow, type Group, type Row, type RowRef } from "../lib/rows";
@@ -38,6 +39,7 @@
     lockReason = null,
     isProtected = () => false,
     ageMinDays = 0,
+    marks = NO_MARKS,
   }: {
     groups: Group[];
     showGroups: boolean;
@@ -69,6 +71,8 @@
     isProtected?: (path: string) => boolean;
     /** `pendingAge.minDays`: pending rows at least this many days old show "Nd"; 0 is off. */
     ageMinDays?: number;
+    /** Each row's git mark by path; a row with none shows nothing (not in a repository, or not read yet). */
+    marks?: MarkMap;
   } = $props();
 
   /** Read once per render pass: ages only change by the day. */
@@ -379,6 +383,10 @@
       <img class="icon" src={iconFor(n.name, "folder", open, theme)} alt="" draggable="false" />
       <span class="name">{n.name}</span>
       {#if !open}<span class="meta num">{countFiles(n)}</span>{/if}
+      {#if folderUncommitted(n, marks)}
+        <span class="spacer"></span>
+        <span class="gitmark modified" title={FOLDER_TOOLTIP}><span aria-hidden="true">●</span><span class="sr-only">, {FOLDER_LABEL}</span></span>
+      {/if}
     </button>
     {#if folderActs}
       {@const prefix = folderPrefix(scope, n.rel)}
@@ -433,6 +441,7 @@
   {:else if n.item}
     {@const row = n.item}
     {@const id = fileId(row)}
+    {@const gm = marks.get(row.path)}
     <div class="item" class:selected={sameRow(row, selected)} role="none">
       <button
         class="row file"
@@ -444,7 +453,7 @@
         data-id={id}
         tabindex={tabId === id ? 0 : -1}
         style:padding-left="{pad(depth) + 16}px"
-        title={row.path}
+        title={gm ? `${row.path}\n${markTooltip(gm)}` : row.path}
         onclick={() => onselect(row, "pointer")}
         ondblclick={() => onopen(row)}
         oncontextmenu={(e) => {
@@ -473,6 +482,9 @@
         {#if row.decidedAt}<span class="meta">{relTime(row.decidedAt)}</span>{/if}
         {#if row.waiting}<span class="meta waiting" title="Captured before Claude wrote it; the write hasn't landed yet">waiting for write…</span>{/if}
         {@render stats(row)}
+        {#if gm}
+          <span class="gitmark {gm.mark}" title={markTooltip(gm)}><span aria-hidden="true">{markGlyph(gm.mark)}</span><span class="sr-only">, {markLabel(gm.mark)}</span></span>
+        {/if}
       </button>
       <!-- Mouse shortcuts; the keyboard equivalents are A, R and O on the selected row. -->
       <div class="actions">
@@ -736,8 +748,16 @@
   .item:focus-within > .row .stats,
   .item:focus-within > .row .meta,
   .item.selected > .row .stats,
-  .item.selected > .row .meta {
+  .item.selected > .row .meta,
+  .item:hover > .row .gitmark,
+  .item:focus-within > .row .gitmark,
+  .item.selected > .row .gitmark {
     visibility: hidden;
+  }
+  /* A folder row has no actions over it unless it can be decided: its mark stays. */
+  .plain:hover > .row .gitmark,
+  .plain:focus-within > .row .gitmark {
+    visibility: visible;
   }
 
   .row {
@@ -844,6 +864,30 @@
   }
   .add {
     color: var(--positive);
+  }
+
+  /* The git mark: one fixed-width column at the row's end, so marks line up down the list. */
+  .gitmark {
+    flex: none;
+    width: 12px;
+    text-align: center;
+    font-family: var(--font-mono);
+    font-size: var(--fs-meta);
+    font-weight: 500;
+    line-height: 1;
+  }
+  .gitmark.committed {
+    color: var(--faint);
+  }
+  .gitmark.modified,
+  .gitmark.staged {
+    color: var(--warning-ink);
+  }
+  .gitmark.untracked {
+    color: var(--untracked);
+  }
+  .gitmark.deleted {
+    color: var(--negative);
   }
   .del {
     color: var(--negative);
