@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-03
+
+### Added
+
+- **A git mark on every Review row.** Each file in Pending, Accepted and Rejected shows whether the file on disk is committed: `✓` committed, `●` modified or staged but not committed, `U` new and not tracked, `D` deleted and not committed. A collapsed folder shows `●` when anything under it is uncommitted. The tooltip and the screen-reader label say it in words. The marks come from a read-only `git status` per repository (worktrees and nested repositories included), after the list has loaded, and refresh at most every 2 seconds, on ↻ and when the window regains focus. A file git is told to ignore changes to (skip-worktree, assume-unchanged) gets no mark.
+- **A ↻ button in Review** reloads the project and its marks.
+
 ## [0.6.1] - 2026-12-02
 
 ### Added
@@ -95,7 +102,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Monaco diffs, keyboard navigation, Open in editor and a pending count in the tray.
 - The app reloads when a session file changes.
 
-[Unreleased]: https://github.com/lntvan166/claudegate-desktop/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/lntvan166/claudegate-desktop/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/lntvan166/claudegate-desktop/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/lntvan166/claudegate-desktop/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/lntvan166/claudegate-desktop/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/lntvan166/claudegate-desktop/compare/v0.4.1...v0.5.0
